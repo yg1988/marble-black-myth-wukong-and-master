@@ -1,0 +1,23 @@
+{
+  "description": "Rescue TangSeng Mini Game",
+  "packOptions": {
+    "ignore": [],
+    "include": []
+  },
+  "miniprogramRoot": "./",
+  "projectname": "RescueTangSeng",
+  "appid": "touristappid",
+  "setting": {
+    "ignoreDevUnusedFiles": true,
+    "compileHotReLoad": true,
+    "urlCheck": false,
+    "es6": true,
+    "minified": false,
+    "enhance": true
+  },
+  "compileType": "game",
+  "simulatorType": "wechat",
+  "simulatorPluginLibVersion": {},
+  "cloudfunctionRoot": "",
+  "condition": {}
+}
