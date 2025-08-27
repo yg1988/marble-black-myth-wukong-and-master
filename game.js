@@ -51,6 +51,7 @@ function requestAvatar(src) {
 const ICON_CACHE = new Map();
 const ICON_PENDING = new Set();
 const EXIT_ICON_SRC = 'images/icons/chukou.svg';
+const HEAL_ICON_SRC = 'images/icons/fountain-water-home-park-splash-decoration.svg';
 function requestIcon(src) {
   if (!src) return;
   if (ICON_CACHE.has(src) || ICON_PENDING.has(src)) return;
@@ -184,11 +185,13 @@ function drawExitBadgeAtRight(ctx) {
   ctx.restore();
 }
 
-function startDialogue(items) {
+function startDialogue(items, onComplete) {
   const d = state.dialog;
   d.active = true;
   d.idx = 0;
   d.items = Array.isArray(items) ? items.slice() : [];
+  d.onComplete = (typeof onComplete === 'function') ? onComplete : null; // 新增：结束回调
+  d.choiceRects = null; // 新增：当前对白项的选项按钮区域
   if (!d.imgCache) d.imgCache = new Map();
   // 预加载头像
   (async () => {
@@ -207,6 +210,9 @@ function advanceDialogue() {
   if (d.idx >= d.items.length) {
     d.active = false;
     d.idx = 0;
+    const cb = d.onComplete;       // 新增：触发完成回调
+    d.onComplete = null;
+    if (typeof cb === 'function') cb();
   }
 }
 
@@ -292,7 +298,7 @@ function drawDialogue() {
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  // 面板内文本区域，预留头像一侧的避让空间（直径）
+  // 面板内文本区域 + 选项（放在面板内部底部一栏）
   const textPad = 16;
   const reserved = avD + 12;
   const leftInset = (side === 'left') ? reserved : 0;
@@ -302,28 +308,75 @@ function drawDialogue() {
   const textMaxW = panelW - textPad * 2 - leftInset - rightInset;
   const textY = panelY + textPad;
 
+  // 是否存在选项；若有，为选项预留高度
+  const hasChoices = Array.isArray(item.choices) && item.choices.length > 0;
+  const choicesH = hasChoices ? 42 : 0;           // 面板内按钮区高度
+  const choicesGapTop = hasChoices ? 8 : 0;       // 正文与按钮区之间的间距
+
   // 名称
   ctx.fillStyle = '#ffffff';
   ctx.font = '18px sans-serif';
   const name = String(item.name || '');
   ctx.fillText(name, textX, textY + 18);
 
-  // 多行正文
+  // 多行正文（扣掉按钮区高度）
   ctx.fillStyle = COLORS.text || '#d9e2ef';
   ctx.font = '15px sans-serif';
   const lineHeight = 22;
-  const maxLines = Math.floor((panelH - textPad * 2 - 28) / lineHeight);
+  const usableH = panelH - textPad * 2 - 28 - (choicesH + choicesGapTop);
+  const maxLines = Math.max(0, Math.floor(usableH / lineHeight));
   const lines = wrapTextByWidth(ctx, String(item.text || ''), textMaxW);
   for (let i = 0; i < Math.min(maxLines, lines.length); i++) {
     ctx.fillText(lines[i], textX, textY + 40 + i * lineHeight);
   }
 
-  // 继续提示
-  ctx.font = '12px sans-serif';
-  ctx.fillStyle = '#9fb4d9';
-  const hint = '点击继续 ▶';
-  const hw = ctx.measureText(hint).width;
-  ctx.fillText(hint, panelX + panelW - textPad - hw, panelY + panelH - textPad);
+  // 底部：继续提示 或 选项
+  d.choiceRects = null;
+  if (!hasChoices) {
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = '#9fb4d9';
+    const hint = '点击继续 ▶';
+    const hw = ctx.measureText(hint).width;
+    ctx.fillText(hint, panelX + panelW - textPad - hw, panelY + panelH - textPad);
+  } else {
+    const areaX = textX;
+    const areaW = textMaxW;
+    const areaY = panelY + panelH - textPad - choicesH;
+
+    // 计算按钮尺寸并水平居中排布
+    ctx.font = '15px sans-serif';
+    const gap = 12;
+    const btns = item.choices.map(c => {
+      const tw = ctx.measureText(String(c.text || '')).width;
+      return { w: Math.max(80, tw + 28), h: 34, text: String(c.text || '') };
+    });
+    const totalW = btns.reduce((s, b) => s + b.w, 0) + gap * (btns.length - 1);
+    let x = Math.max(areaX, areaX + (areaW - totalW) / 2);
+    const y = areaY + (choicesH - 34) / 2;
+
+    d.choiceRects = [];
+    btns.forEach((b, i) => {
+      // 背板
+      drawRoundedRect(ctx, x, y, b.w, b.h, 8);
+      ctx.fillStyle = '#2a4a6b';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#69b1ff88';
+      ctx.stroke();
+      // 文本
+      ctx.fillStyle = '#eaf4ff';
+      const tw = ctx.measureText(b.text).width;
+      ctx.fillText(b.text, x + (b.w - tw) / 2, y + b.h / 2 + 5);
+
+      d.choiceRects.push({ x, y, w: b.w, h: b.h, index: i });
+      x += b.w + gap;
+    });
+
+    // 左下角“请选择”小提示（在面板内）
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = '#9fb4d9';
+    ctx.fillText('请选择', areaX, panelY + panelH - 6);
+  }
 
   ctx.restore();
 }
@@ -339,15 +392,15 @@ const len = (x, y) => Math.hypot(x, y);
 
 // 颜色与样式
 const COLORS = {
-  bg: '#0b0f1a',
+  bg: '#0F3D3A',
   border: '#5c6f91',
   player: ['#ffd166', '#06d6a0', '#118ab2'], // 悟空、八戒、沙僧
-  tangseng: '#ffffff',
+  tangseng: '#A0522D',
   enemy: ['#ef476f', '#f78c6b', '#c44536', '#dd6e42'],
   hpGreen: '#35D07F',
   hpBack: '#333333',
-  healWell: 'rgba(80,160,255,0.20)',
-  healWellStroke: '#4ea1ff',
+  healWell: 'rgba(255,255,255,0.30)',    // 更偏白的半透明填充（白多灰少）
+  healWellStroke: '#ffffff',              // 纯白描边，提升通透感
   goal: 'rgba(255,255,255,0.12)',
   goalStroke: '#ffffff',
   select: '#ffee88',
@@ -373,7 +426,7 @@ const PHYS = {
   collisionRestitution: 0.98,
   maxPull: 140,      // 拖拽最大长度（像素）
   powerK: 1.5,       // 力量转换系数（原先较小，现调大到 2.5）
-  damageK: 10,       // 伤害与相对速度的换算系数（可调）
+  damageK: 2.5,       // 伤害与相对速度的换算系数（可调）
   minDamage: 1,
   pairHitCooldownMs: 220, // 同一对碰撞的伤害冷却（避免重复结算）
   healPerSec: 8
@@ -412,6 +465,12 @@ const CAMERA = {
   zoomGlobal: 1.0     // 新增：对话期间的全局视图缩放
 };
 
+// 新增：请菩萨设置
+const PRAY = {
+  range: 200,          // 搜索“附近”的最大距离（像素）
+  oncePerTurn: true    // 每回合只允许使用一次
+};
+
 // 地图细分倍率（>1 表示把每个格子切成 k×k 个小格）
 const MAP_SUBDIV = 2;
 
@@ -430,14 +489,14 @@ function goalRect() {
 
 // 地图字符到地形定义
 const TERRAIN = {
-  '.': { name: 'road',    color: '#1b2437', friction: 0.992 },
-  'g': { name: 'grass',   color: '#1f2e2e', friction: 0.990 },
-  'f': { name: 'forest',  color: '#18252b', friction: 0.988 },
-  'm': { name: 'mountain',color: '#2b2e38', friction: 0.986 },
-  's': { name: 'shallow', color: '#123b5a', friction: 0.985 },
-  'd': { name: 'deep',    color: '#0c2740', friction: 0.975 },
-  'y': { name: 'cave',    color: '#000000', friction: 0.965 }, // 妖洞（黑色，高摩擦）
-  'w': { name: 'wall',    color: '#2f3545', friction: 0.992 }  // 新增：可阻挡的墙
+  '.': { name: 'road',    color: '#0F3D3A', friction: 0.992 }, // 道路 深蓝绿
+  'g': { name: 'grass',   color: '#155E59', friction: 0.990 }, // 草地 稍亮
+  'f': { name: 'forest',  color: '#104C48', friction: 0.988 }, // 森林 深一阶
+  'm': { name: 'mountain',color: '#1F5E67', friction: 0.986 }, // 山地 偏青蓝
+  's': { name: 'shallow', color: '#2BB4B8', friction: 0.985 }, // 浅水 高亮青绿
+  'd': { name: 'deep',    color: '#0F6E72', friction: 0.975 }, // 深水 中深青绿
+  'y': { name: 'cave',    color: '#000000', friction: 0.965 }, // 妖洞 仍保持黑色以突出
+  'w': { name: 'wall',    color: '#1B4F54', friction: 0.992 }  // 墙体 青绿石色
 };
 
 // 地图解析：返回网格与出生点
@@ -516,6 +575,54 @@ function tileCenter(rc) {
   const x = ARENA.x + (rc.c + 0.5) * state.tileW;
   const y = ARENA.y + (rc.r + 0.5) * state.tileH;
   return { x, y };
+}
+
+// 随机生成治疗井（默认2个）：在右半场、非墙/妖洞处，井之间保留间距，并尽量避开出口区
+function generateRandomHealWells(n = 2) {
+  const wells = [];
+  if (!state.terrainGrid || !state.rows || !state.cols) return wells;
+
+  // 收集右半场可放置的候选格
+  const candidates = [];
+  const cStart = Math.max(1, Math.floor(state.cols * 0.55));
+  const cEnd = Math.max(cStart + 1, state.cols - 2);
+  for (let r = 1; r < state.rows - 1; r++) {
+    for (let c = cStart; c < cEnd; c++) {
+      const ch = state.terrainGrid[r][c];
+      if (ch === 'w' || ch === 'y') continue; // 避开墙和妖洞
+      candidates.push({ r, c });
+    }
+  }
+  // 打乱候选
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  const minDist = 54; // 井间最小距离（像素）
+  const R = 22;       // 井半径
+  const goal = state.goalRect || null;
+
+  const pointInRect = (x, y, rect) => {
+    return rect && x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+  };
+
+  for (const rc of candidates) {
+    const p = tileCenter(rc);
+    // 尽量不落在出口区里
+    if (pointInRect(p.x, p.y, goal)) continue;
+
+    // 与已选井保持间距
+    let ok = true;
+    for (const w of wells) {
+      if (Math.hypot(w.x - p.x, w.y - p.y) < minDist) { ok = false; break; }
+    }
+    if (!ok) continue;
+
+    wells.push({ x: p.x, y: p.y, r: R });
+    if (wells.length >= n) break;
+  }
+  return wells;
 }
 
 // 查询某个像素位置对应的地形字符
@@ -669,6 +776,15 @@ class Ball {
     if (this.hp <= 0) {
       this.hp = 0;
       this.alive = false;
+      // 新增：死亡特效（鬼魂）
+      state.effects && state.effects.push({
+        type: 'ghost',
+        x: this.x,
+        y: this.y,
+        r: this.r,
+        t0: now(),
+        life: 600 // 毫秒，持续时间
+      });
     }
   }
 }
@@ -687,6 +803,9 @@ const state = {
   inAction: false, // 有球在动时，为 true
   pairHitAt: new Map(), // 碰撞冷却
   buttonEnd: { x: ARENA.x + ARENA.w - 120, y: ARENA.y + 20, w: 100, h: 40 },
+  // 新增：“请菩萨”按钮与回合内使用标志
+  buttonPray: { x: ARENA.x + ARENA.w - 240, y: ARENA.y + 20, w: 100, h: 40 },
+  prayUsedGame: false,
   msg: '',
   waitAIShot: false,
   tangLocked: true, // 新增：唐僧初始被关着
@@ -700,9 +819,11 @@ const state = {
   spawns: null,
   dialog: {           // 对话插件状态
     active: false,
-    items: [],        // { name, text, avatarSrc }[]
+    items: [],        // { name, text, avatarSrc, side?, choices?: {text, next?: items[]}[] }[]
     idx: 0,
-    imgCache: new Map()
+    imgCache: new Map(),
+    onComplete: null, // 对话完成回调
+    choiceRects: null // 当前对白项的选项按钮区域，用于命中检测
   },
   camera: {
     // 相机初始居中于场地，缩放为默认值（加夹取）
@@ -711,7 +832,18 @@ const state = {
     zoom: Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomDefault))
   },
   // 新增：相机对焦保持
-  cameraFocus: null
+  cameraFocus: null,
+  // 新增：临时特效容器
+  effects: [],
+  // 新增：关卡信息与覆盖层（初始值）
+  levelInfo: {
+    name: '黄凤岭',
+    next: '请提供下一关名'
+  },
+  overlay: {
+    levelIntro: true,  // 进入第一关时显示开始页
+    levelClear: false  // 通关后显示通关页
+  }
 };
 
 // 初始化布局
@@ -722,6 +854,8 @@ function resetGame() {
   state.msg = '';
   state.tangLocked = true;
   state.waitAIShot = false;
+  state.effects = [];
+  state.prayUsedGame = false; // 新增：每局开始时重置“请菩萨”使用次数
 
   // 如果没有地图，尝试加载内置 DEMO_MAP
   if (!state.terrainGrid) {
@@ -797,16 +931,22 @@ function resetGame() {
   });
   state.balls.push(ts);
 
-  // 治疗井：H 或默认三口靠近敌营
+  // 治疗井：H 或随机两口（无 H 时）
   const defaultWells = [
     { x: ARENA.x + ARENA.w - 160, y: ARENA.y + 140, r: 22 },
     { x: ARENA.x + ARENA.w - 100, y: ARENA.y + 220, r: 22 },
     { x: ARENA.x + ARENA.w - 220, y: ARENA.y + 200, r: 22 }
   ];
-  state.healWells = (state.spawns?.wells?.length
+  const wellsFromMap = (state.spawns?.wells?.length
     ? state.spawns.wells.map(rc => ({ ...tileCenter(rc), r: 22 }))
-    : defaultWells
+    : null
   );
+  if (wellsFromMap) {
+    state.healWells = wellsFromMap;
+  } else {
+    const rnd = generateRandomHealWells(2);
+    state.healWells = rnd.length >= 2 ? rnd : defaultWells.slice(0, 2);
+  }
 
   // 敌人数量：一般为我方的 1.5~3 倍；若地图 E 点更多，则至少等于地图数量
   const playerCount = state.balls.filter(b => b.team === 'player').length;
@@ -925,7 +1065,7 @@ function resetGame() {
       retaliate,
       color: COLORS.enemy[i % COLORS.enemy.length],
       r: 18,
-      maxHp: 90,
+      maxHp: retaliate ? 100 : 60,
       x: pos.x,
       y: pos.y,
       caveHome, // 绑定妖洞归属区域
@@ -1307,12 +1447,54 @@ function update(dt) {
       state.currentTurn = 'end';
       // 新增：胜利后通关次数 +1，用于下次开局提升难度
       state.clears = (state.clears || 0) + 1;
-      state.msg = `胜利：护送唐僧成功，且队友全部存活！\n点击任意位置重开\n（已通关 ${state.clears} 次）`;
+
+      // 改动：不再仅用 state.msg，而是打开“通关页”
+      state.overlay = state.overlay || {};
+      state.overlay.levelClear = true;
+      // 可选仍保留一份 msg，但 draw() 中会优先绘制“通关页”
+      state.msg = `胜利：护送唐僧成功，且队友全部存活！\n（已通关 ${state.clears} 次）`;
     } else {
       state.currentTurn = 'end';
       state.msg = '失败：唐僧到达，但有队友阵亡\n点击任意位置重开';
     }
   }
+}
+
+// 绘制辅助：关卡覆盖层绘制
+function drawLevelOverlay(title, subtitle, prompt = '点击任意位置继续') {
+  // 半透明遮罩
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, W, H);
+
+  // 中央卡片
+  const cardW = Math.min(420, W - 40);
+  const cardH = 180;
+  const x = (W - cardW) / 2;
+  const y = (H - cardH) / 2;
+
+  drawRoundedRect(ctx, x, y, cardW, cardH, 12);
+  ctx.fillStyle = 'rgba(17,24,39,0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.stroke();
+
+  // 文案
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.font = '22px sans-serif';
+  ctx.fillText(title || '', W / 2, y + 54);
+
+  ctx.font = '16px sans-serif';
+  ctx.fillText(subtitle || '', W / 2, y + 96);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.font = '14px sans-serif';
+  ctx.fillText(prompt || '', W / 2, y + 134);
+
+  ctx.restore();
 }
 
 // 绘制
@@ -1381,6 +1563,96 @@ function draw() {
   // 在目标区中央绘制出口图标（使用 SVG，未加载时回退矢量；不再绘制右侧固定徽标）
   if (hasMapGoal) {
     drawExitGlyph(ctx, G);
+  }
+
+  // 新增：治疗井（在球体之前绘制，受相机影响）
+  if (state.healWells && state.healWells.length) {
+    for (const w of state.healWells) {
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2);
+      ctx.fillStyle = COLORS.healWell;
+      ctx.fill();
+      ctx.strokeStyle = COLORS.healWellStroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 中心图标：喷泉 SVG（未加载时回退为“+”）
+      const healImg = ICON_CACHE.get(HEAL_ICON_SRC);
+      if (healImg && (healImg.width || healImg.naturalWidth)) {
+        const iw = healImg.width || healImg.naturalWidth;
+        const ih = healImg.height || healImg.naturalHeight;
+        const size = w.r * 1.4;
+        const scale = Math.min(size / iw, size / ih);
+        const dw = iw * scale;
+        const dh = ih * scale;
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(healImg, w.x - dw / 2, w.y - dh / 2, dw, dh);
+        ctx.restore();
+      } else {
+        requestIcon(HEAL_ICON_SRC);
+        ctx.fillStyle = COLORS.healWellStroke;
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+', w.x, w.y + 1);
+      }
+    }
+  }
+
+  // 新增：特效渲染（扩展 ghost/banish）
+  if (state.effects && state.effects.length) {
+    const nowMs = now();
+    const remains = [];
+    for (const fx of state.effects) {
+      const age = nowMs - fx.t0;
+      if (age >= fx.life) continue;
+      const k = age / fx.life; // 0 -> 1
+
+      if (fx.type === 'banish') {
+        // 金光立柱 + 渐隐
+        const beamW = Math.max(6, fx.r * 0.9) * (1 - 0.2 * k);
+        const beamH = fx.r * 4 + 40;
+        const x = fx.x - beamW / 2;
+        const y = fx.y - beamH;
+        const alpha = 1 - k * 0.9;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.globalCompositeOperation = 'lighter';
+        const g = ctx.createLinearGradient(0, y, 0, y + beamH);
+        g.addColorStop(0, 'rgba(255,255,200,0.05)');
+        g.addColorStop(0.5, 'rgba(255,230,120,0.9)');
+        g.addColorStop(1, 'rgba(255,255,200,0.05)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x, y, beamW, beamH);
+
+        // 顶部“收”字闪烁
+        ctx.fillStyle = '#fff7cc';
+        ctx.font = '16px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        if (k < 0.8) ctx.fillText('收', fx.x, y + 10);
+        ctx.restore();
+      } else if (fx.type === 'ghost' || !fx.type) {
+        // 兼容旧数据：无 type 时按 ghost 渲染
+        const rise = 28;                  // 上升像素
+        const y = fx.y - fx.r - 12 - rise * k;
+        const alpha = 1 - k;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#fff';
+        ctx.font = '18px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('👻', fx.x, y);
+        ctx.restore();
+      }
+
+      remains.push(fx);
+    }
+    state.effects = remains;
   }
 
   // 球与血条（世界内）
@@ -1504,24 +1776,51 @@ function draw() {
       ctx.font = '12px sans-serif';
       ctx.fillText('等待停止后可操作', btn.x - 6, btn.y + btn.h + 16);
     }
+
+    // 新增：请菩萨按钮
+    const pbtn = state.buttonPray;
+    const disabled = state.inAction || state.prayUsedGame || (state.dialog && state.dialog.active);
+    ctx.fillStyle = disabled ? '#334155' : COLORS.uiButton;
+    ctx.fillRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.strokeRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
+    ctx.fillStyle = COLORS.uiButtonText;
+    const pt = state.prayUsedGame ? '已请过' : '请菩萨';
+    const ptw = ctx.measureText(pt).width;
+    ctx.fillText(pt, pbtn.x + (pbtn.w - ptw) / 2, pbtn.y + 26);
   }
 
   // 结束提示（置于最上层UI）
   if (state.currentTurn === 'end') {
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#fff';
-    ctx.font = '20px sans-serif';
-    const lines = state.msg.split('\n');
-    lines.forEach((ln, i) => {
-      const tw = ctx.measureText(ln).width;
-      ctx.fillText(ln, (W - tw) / 2, H / 2 + i * 28);
-    });
+    if (state.overlay && state.overlay.levelClear) {
+      // 显示通关页面，包含下一关名
+      const title = `通关：${state.levelInfo?.name || ''}`;
+      const subtitle = `下一关：${state.levelInfo?.next || ''}`;
+      drawLevelOverlay(title, subtitle, '点击任意位置继续');
+    } else {
+      // 原有的失败/结束提示
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = '20px sans-serif';
+      const lines = (state.msg || '').split('\n');
+      lines.forEach((ln, i) => {
+        const tw = ctx.measureText(ln).width;
+        ctx.fillText(ln, (W - tw) / 2, H / 2 + i * 28);
+      });
+    }
   }
 
   // 对话弹窗（置于最上层）
   if (state.dialog.active) {
     drawDialogue();
+  }
+
+  // 最顶层：关卡“开始页”
+  if (state.overlay && state.overlay.levelIntro) {
+    const title = `本关：${state.levelInfo?.name || ''}`;
+    const subtitle = `下一关：${state.levelInfo?.next || ''}`;
+    drawLevelOverlay(title, subtitle, '点击任意位置开始');
   }
 }
 
@@ -1580,20 +1879,146 @@ function allStopped() {
   return !state.balls.some(b => b.alive && b.isMoving());
 }
 
+// 新增：请菩萨触发逻辑（对话后收走：优先血最多的大妖怪，否则首个小妖怪）
+function triggerPray() {
+  // 仅玩家回合、无动作中、且无对话时可用；每局一次
+  if (state.currentTurn !== 'player') return;
+  if (state.inAction) return;
+  if (state.dialog && state.dialog.active) return;
+  if (state.prayUsedGame) return;
+
+  // 仅考虑存活敌人，无敌则无需触发
+  const enemies = state.balls.filter(b => b.alive && b.team === 'enemy');
+  if (enemies.length === 0) return;
+
+  // 选定“请求发起者”：优先本回合未移动的玩家球，其次任意存活玩家球
+  const requester = (() => {
+    if (state.dragBall && state.dragBall.alive && state.dragBall.team === 'player') return state.dragBall;
+    const cand = state.balls.find(b => b.alive && b.team === 'player' && !b.movedThisTurn);
+    return cand || state.balls.find(b => b.alive && b.team === 'player') || null;
+  })();
+
+  // 发起者头像（优先用全身像，其次用球的头像）
+  const fullbodyMap = {
+    '悟空': 'images/fullbody/悟空.png',
+    '八戒': 'images/fullbody/八戒.png',
+    '沙僧': 'images/fullbody/沙僧.png',
+    '唐僧': 'images/fullbody/唐僧.jpg'
+  };
+  const reqAvatar = requester ? (fullbodyMap[requester.name] || requester.avatarSrc || null) : null;
+
+  // 锁定用量（每局一次），并开始对话；对话结束后再执行“收走”
+  state.prayUsedGame = true;
+
+  startDialogue([
+    { name: requester?.name || '弟子', text: '救苦救难的菩萨帮帮忙', avatarSrc: reqAvatar, side: 'left' },
+    { name: '观世音菩萨', text: '好的，帮你收一个妖怪', avatarSrc: 'images/fullbody/菩萨.png', side: 'right' }
+  ], () => {
+    // 判定“大妖怪”
+    const isBig = (b) => !!b.retaliate || (b.r >= 20) || (b.maxHp >= 100);
+
+    const bigs = enemies.filter(isBig);
+    let target = null;
+    if (bigs.length > 0) {
+      bigs.sort((a, b) => (b.hp || 0) - (a.hp || 0));
+      target = bigs[0];
+    } else {
+      target = enemies.find(b => !isBig(b)) || null;
+    }
+    if (!target) return;
+
+    // 相机对焦和“收走”特效
+    setCameraFocus(target);
+    state.effects && state.effects.push({
+      type: 'banish',
+      x: target.x,
+      y: target.y,
+      r: target.r,
+      t0: now(),
+      life: 800
+    });
+
+    // 真正“收走”
+    target.alive = false;
+  });
+}
+
 canvas.onTouchStart(e => {
-  // 对话期间：点击推进对白并屏蔽其他操作
+  // 新增：覆盖层优先处理
+  if (state.overlay && (state.overlay.levelIntro || state.overlay.levelClear)) {
+    // 点击一次关闭开始页，或从通关页进入下一关
+    if (state.overlay.levelIntro) {
+      state.overlay.levelIntro = false;
+      return; // 不推进对白，不触发其它逻辑
+    }
+    if (state.overlay.levelClear) {
+      state.overlay.levelClear = false;
+
+      // 进入下一关：用“下一关名”顶替为当前关名
+      if (state.levelInfo && state.levelInfo.next) {
+        state.levelInfo.name = state.levelInfo.next;
+        // 下一关的下一关名仍为占位，等你告知
+        state.levelInfo.next = state.levelInfo.next || '请提供下一关名';
+      }
+
+      // 重开游戏并显示“下一关开始页”
+      resetGame();
+      state.currentTurn = 'player';
+      state.overlay.levelIntro = true;
+      return;
+    }
+  }
+
+  // 对话期间：优先处理选项点击；若无选项则点击推进对白
   if (state.dialog && state.dialog.active) {
     const d = state.dialog;
-    if (Array.isArray(d.items) && d.items.length > 0) {
-      d.idx = (d.idx || 0) + 1;
-      if (d.idx >= d.items.length) {
-        d.active = false;
-        d.idx = 0;
+    const touch = e.touches && e.touches[0];
+    const sx = touch?.x, sy = touch?.y;
+    const item = d.items[d.idx];
+
+    if (item && Array.isArray(item.choices) && item.choices.length && d.choiceRects && sx != null) {
+      const hit = d.choiceRects.find(r => sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h);
+      if (hit) {
+        const choice = item.choices[hit.index];
+
+        // 新增：选中分支的即时效果（例如召唤小白龙加入）
+        if (choice && choice.effect === 'spawn_xiaobailong') {
+          // 防重复：若已存在，则不再新增
+          const exists = state.balls.some(b => b.alive && b.team === 'player' && b.name === '小白龙');
+          if (!exists) {
+            const ps = state.balls.filter(b => b.alive && b.team === 'player');
+            const i = ps.length;
+            const newX = ARENA.x + 80 + i * 46;
+            const newY = ARENA.y + ARENA.h - 140 + (i % 2) * 46 * 0.6;
+            state.balls.push(new Ball({
+              name: '小白龙',
+              team: 'player',
+              selectable: true,
+              color: '#ffffff',
+              r: 18,
+              maxHp: 100,
+              x: newX, y: newY,
+              avatarSrc: 'images/icons/iconmatou.svg'
+            }));
+          }
+        }
+
+        // 将分支插入到下一步对白
+        if (choice && Array.isArray(choice.next) && choice.next.length) {
+          d.items.splice(d.idx + 1, 0, ...choice.next);
+        }
+        // 选过一次后移除选项，避免重复触发
+        delete item.choices;
+        d.choiceRects = null;
+        advanceDialogue();
+        return;
       }
-    } else {
-      d.active = false;
-      d.idx = 0;
+      // 点非按钮区域时忽略（不推进）
+      return;
     }
+
+    // 无选项：点击推进
+    advanceDialogue();
     return;
   }
 
@@ -1616,6 +2041,14 @@ canvas.onTouchStart(e => {
       if (allStopped()) {
         startTurn('ai'); // 修改：统一切到 AI 回合并重置敌方的 movedThisTurn
       }
+      return;
+    }
+
+    // 新增：请菩萨按钮命中检测
+    const pbtn = state.buttonPray;
+    if (inRect(sx, sy, pbtn)) {
+      // 具体禁用条件在 triggerPray 内部也会再校验
+      triggerPray();
       return;
     }
   }
@@ -1815,6 +2248,8 @@ function startTurn(team) {
     if (team === 'player' && b.team === 'player') b.movedThisTurn = false;
     if (team === 'ai' && b.team === 'enemy') b.movedThisTurn = false;
   }
+
+  // 每局一次，不再回合重置，请勿在这里改动
 }
 (async function boot() {
   let loaded = false;
@@ -1848,12 +2283,43 @@ function startTurn(team) {
   }
   resetGame();
 
-  // 开场对白演示（可替换图片路径）
+  // 新增：初始化关卡信息与开始页
+  state.levelInfo = state.levelInfo || { name: '黄凤岭', next: '请提供下一关名' };
+  state.levelInfo.name = '黄凤岭';
+  state.levelInfo.next = state.levelInfo.next || '请提供下一关名';
+  state.overlay = state.overlay || {};
+  state.overlay.levelIntro = true;
+  state.overlay.levelClear = false;
+
+  // 开场对白（新增白龙马分支）
   startDialogue([
     { name: '孙悟空', text: '师父莫慌！俺老孙护你周全。', avatarSrc: 'images/fullbody/悟空.png', side: 'left' },
     { name: '唐僧',   text: '阿弥陀佛，切莫逞强，且小心前路。', avatarSrc: 'images/fullbody/唐僧.jpg', side: 'right' },
     { name: '八戒',   text: '师兄师父放心，有我老猪在！',       avatarSrc: 'images/fullbody/八戒.png', side: 'left' },
-    { name: '沙僧',   text: '谨遵师父与大哥之命。',             avatarSrc: 'images/fullbody/沙僧.png', side: 'right' }
+    { name: '沙僧',   text: '谨遵师父与大哥之命。',             avatarSrc: 'images/fullbody/沙僧.png', side: 'right' },
+    { name: '白龙马', text: '大圣，要不要我也来帮一把？只要给我一顿人吃的饱饭，我便化形助阵，如何？', avatarSrc: 'images/fullbody/小白龙.png', side: 'right' },
+    {
+      name: '孙悟空',
+      text: '嘿，师弟还挑口味？',
+      avatarSrc: 'images/fullbody/悟空.png',
+      side: 'left',
+      choices: [
+        {
+          text: '一边呆着吃草去',
+          next: [
+            { name: '孙悟空', text: '一边呆着吃草去。', avatarSrc: 'images/fullbody/悟空.png', side: 'left' }
+          ]
+        },
+        {
+          text: '好的，多谢师弟相助',
+          effect: 'spawn_xiaobailong',
+          next: [
+            { name: '孙悟空',  text: '好的，多谢师弟相助！', avatarSrc: 'images/fullbody/悟空.png', side: 'left' },
+            { name: '小白龙', text: '我吃饱了，我们一起救师傅去吧', avatarSrc: 'images/fullbody/小白龙.png', side: 'right' }
+          ]
+        }
+      ]
+    }
   ]);
 
   // 新增：对白开始时，立即切到全局视角，避免首帧局部放大闪烁
@@ -1871,5 +2337,11 @@ if (typeof window !== 'undefined') {
   });
   window.addEventListener('unhandledrejection', (e) => {
     console.error('[game] Unhandled rejection:', e?.reason || e);
+  });
+  // 新增：浏览器调试快捷键（P=请菩萨）
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyP' || e.key === 'p' || e.key === 'P') {
+      triggerPray();
+    }
   });
 }

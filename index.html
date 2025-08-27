@@ -2,18 +2,129 @@
 <html lang="zh">
 <head>
   <meta charset="utf-8">
-  <title>营救唐僧 - 浏览器预览</title>
+  <title>快救师傅 - 浏览器预览</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
   <style>
-    html, body { margin: 0; padding: 0; background: #0b0f1a; height: 100%; overflow: hidden; }
-    #tip { position: fixed; left: 10px; top: 10px; color: #9fb3c8; font: 14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial; }
+    html, body { margin: 0; padding: 0; background: #E6FAF7; height: 100%; overflow: hidden; }
+    #tip { position: fixed; left: 10px; top: 10px; color: #9fb3c8; font: 14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial; display: none; }
+    /* 登录层样式 */
+    #login {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: radial-gradient(1200px 600px at 50% 0%, rgba(255,255,255,0.55), rgba(255,255,255,0)) #E6FAF7;
+      color: #2b2b2b; z-index: 10;
+      font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial;
+    }
+    .title { font-size: 40px; font-weight: 800; letter-spacing: 2px; margin: 0 0 18px; }
+    .subtitle { font-size: 14px; color: #5f6c7b; margin-bottom: 18px; }
+    /* 跑动动画区与按钮保持原样 */
+    .anim { width: min(920px, 92vw); height: 140px; position: relative; overflow: hidden; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid #2a3b55; }
+    .row { position: absolute; left: 0; right: 0; height: 70px; display: flex; align-items: center; overflow: hidden; }
+    .row.top { top: 8px; }
+    .row.bottom { bottom: 8px; }
+    .track {
+      position: absolute; left: 0; top: 0; height: 70px; width: 200%;
+      display: flex; align-items: center; gap: 18px; padding-left: 10px; 
+      animation: scroll linear infinite;
+      filter: drop-shadow(0 1px 0 rgba(0,0,0,0.35));
+    }
+    .row.top .track { animation-duration: 12s; }
+    .row.bottom .track { animation-duration: 10.5s; }
+    @keyframes scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+    .icon { height: 52px; width: auto; object-fit: contain; }
+    .icon.small { height: 46px; opacity: 0.9; }
+    .sep { width: 22px; height: 2px; background: #405070; opacity: 0.6; margin: 0 6px; }
+    .buttons { margin-top: 18px; display: flex; gap: 12px; }
+    .btn {
+      min-width: 140px; height: 40px; padding: 0 16px;
+      background: #1f3b5b; color: #fff; border: 1px solid #335b86; border-radius: 8px;
+      font-size: 14px; cursor: pointer; transition: transform .06s ease, background .2s;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn.secondary[disabled] {
+      background: #0f2136; color: #6e7d91; border-color: #25364f; cursor: not-allowed; opacity: 0.8;
+    }
   </style>
-    <link rel="icon" href="images/icons/chukou.svg" type="image/svg+xml">
-    <link rel="alternate icon" href="images/icons/item_scenery_30-pressed.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="images/icons/chukou.svg" type="image/svg+xml">
+  <link rel="alternate icon" href="images/icons/item_scenery_30-pressed.png" type="image/png" sizes="32x32">
 </head>
 <body>
+  <!-- 启动（登录）页 -->
+  <div id="login">
+    <h1 class="title">快救师傅</h1>
+    <div class="subtitle">单人闯关，护送唐僧抵达出口</div>
+
+    <div class="anim">
+      <!-- 上排：唐僧在前，妖怪追 -->
+      <div class="row top">
+        <div class="track">
+          <!-- 一段序列 -->
+          <img class="icon" src="images/icons/gufeng_guzhuang_tangseng.svg" alt="唐僧">
+          <div class="sep"></div>
+          <img class="icon" src="images/icons/a-1f479.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/spider-alt.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/Bat.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/xiaoguaishou.svg" alt="妖怪">
+          <!-- 复制一份以无缝循环 -->
+          <img class="icon" src="images/icons/gufeng_guzhuang_tangseng.svg" alt="唐僧">
+          <div class="sep"></div>
+          <img class="icon" src="images/icons/a-1f479.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/spider-alt.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/Bat.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/xiaoguaishou.svg" alt="妖怪">
+        </div>
+      </div>
+
+      <!-- 下排：悟空八戒沙僧追妖怪 -->
+      <div class="row bottom">
+        <div class="track">
+          <!-- 一段序列 -->
+          <img class="icon" src="images/icons/icon-test.svg" alt="悟空">
+          <img class="icon" src="images/icons/-boar-.svg" alt="八戒">
+          <img class="icon small" src="images/icons/bald-man-face-with-beard-and-sunglasses.svg" alt="沙僧">
+          <div class="sep"></div>
+          <img class="icon small" src="images/icons/a-1f479.svg" alt="妖怪">
+          <!-- 复制一份以无缝循环 -->
+          <img class="icon" src="images/icons/icon-test.svg" alt="悟空">
+          <img class="icon" src="images/icons/-boar-.svg" alt="八戒">
+          <img class="icon small" src="images/icons/bald-man-face-with-beard-and-sunglasses.svg" alt="沙僧">
+          <div class="sep"></div>
+          <img class="icon small" src="images/icons/a-1f479.svg" alt="妖怪">
+        </div>
+      </div>
+    </div>
+
+    <div class="buttons">
+      <button id="btn1p" class="btn primary" onclick="startGame()">单人游戏</button>
+      <button id="btn2p" class="btn secondary" disabled>双人游戏（开发中）</button>
+    </div>
+  </div>
+
   <div id="tip">浏览器预览（鼠标左键拖拽即触摸）。推荐用微信开发者工具获得更一致的渲染。</div>
-  <script src="./web-shim.js"></script>
-  <script src="./game.js"></script>
+
+  <script>
+    function startGame() {
+      // 隐藏登录层、展示提示
+      document.getElementById('login').style.display = 'none';
+      document.getElementById('tip').style.display = 'block';
+
+      // 依次加载 web 适配与游戏主体
+      var shim = document.createElement('script');
+      shim.src = './web-shim.js';
+      shim.onload = function () {
+        var game = document.createElement('script');
+        game.src = './game.js';
+        document.body.appendChild(game);
+      };
+      document.body.appendChild(shim);
+    }
+    // 键盘回车也能开始
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        var login = document.getElementById('login');
+        if (login && login.style.display !== 'none') startGame();
+      }
+    });
+  </script>
 </body>
 </html>
