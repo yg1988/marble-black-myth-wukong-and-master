@@ -496,7 +496,12 @@ const TERRAIN = {
   's': { name: 'shallow', color: '#2BB4B8', friction: 0.985 }, // 浅水 高亮青绿
   'd': { name: 'deep',    color: '#0F6E72', friction: 0.975 }, // 深水 中深青绿
   'y': { name: 'cave',    color: '#000000', friction: 0.965 }, // 妖洞 仍保持黑色以突出
-  'w': { name: 'wall',    color: '#1B4F54', friction: 0.992 }  // 墙体 青绿石色
+  'w': { name: 'wall',    color: '#1B4F54', friction: 0.992 }, // 墙体 青绿石色
+  // 新增机关地形
+  'L': { name: 'lava',    color: '#cc3333', friction: 0.985 }, // 地刺熔岩 危险红色
+  'O': { name: 'gate',    color: '#8B4513', friction: 0.992 }, // 机关门 棕色（关闭状态）
+  'S': { name: 'switch',  color: '#FFD700', friction: 0.992 }, // 开关 金色
+  'R': { name: 'rotate',  color: '#8A2BE2', friction: 0.992 }  // 转盘门 紫色
 };
 
 // 地图解析：返回网格与出生点
@@ -795,6 +800,12 @@ const state = {
   currentTurn: 'player', // 'player' | 'ai' | 'end'
   turnCount: 0,          // 新增：累计回合数（每次开始 player 或 ai 回合 +1）
   clears: 0,             // 新增：已通关次数（胜利后 +1，用于提升难度）
+  // 新增：机关状态追踪
+  mechanisms: {
+    gates: new Map(),     // 机关门状态 Map<位置key, {open: boolean}>
+    switches: new Map(),  // 开关状态 Map<位置key, {activated: boolean}>
+    rotateDoors: new Map() // 转盘门状态 Map<位置key, {open: boolean, lastToggle: number}>
+  },
   dragging: false,
   dragBall: null,
   dragStart: { x: 0, y: 0 },
@@ -835,6 +846,7 @@ const state = {
   cameraFocus: null,
   // 新增：临时特效容器
   effects: [],
+
   // 新增：关卡信息与覆盖层（初始值）
   levelInfo: {
     name: '黄凤岭',
@@ -856,6 +868,11 @@ function resetGame() {
   state.waitAIShot = false;
   state.effects = [];
   state.prayUsedGame = false; // 新增：每局开始时重置“请菩萨”使用次数
+
+  // 新增：重置机关状态
+  state.mechanisms.gates.clear();
+  state.mechanisms.switches.clear();
+  state.mechanisms.rotateDoors.clear();
 
   // 如果没有地图，尝试加载内置 DEMO_MAP
   if (!state.terrainGrid) {
@@ -1113,12 +1130,27 @@ function collideBallWithSolidTiles(b) {
   const minRow = Math.max(0, Math.floor((b.y - r - ARENA.y) / state.tileH));
   const maxRow = Math.min(state.rows - 1, Math.floor((b.y + r - ARENA.y) / state.tileH));
 
-  // 对可能重叠的墙瓦片逐一分离（可多次小步修正，降低穿透）
+  // 对可能重叠的固体瓦片（墙/关闭的机关门/关闭的转盘门）逐一分离（可多次小步修正，降低穿透）
   for (let pass = 0; pass < 2; pass++) {
     let corrected = false;
     for (let rr = minRow; rr <= maxRow; rr++) {
       for (let cc = minCol; cc <= maxCol; cc++) {
-        if (state.terrainGrid[rr][cc] !== 'w') continue;
+        const ch = state.terrainGrid[rr][cc];
+
+        // 判定该瓦片是否为“固体”（墙 or 关闭的门/转盘门）
+        let solid = false;
+        if (ch === 'w') {
+          solid = true;
+        } else if (ch === 'O') {
+          const key = `${rr},${cc}`;
+          const gateState = (state.mechanisms && state.mechanisms.gates) ? state.mechanisms.gates.get(key) : null;
+          solid = !(gateState && gateState.open);
+        } else if (ch === 'R') {
+          const key = `${rr},${cc}`;
+          const doorState = (state.mechanisms && state.mechanisms.rotateDoors) ? state.mechanisms.rotateDoors.get(key) : null;
+          solid = !(doorState && doorState.open);
+        }
+        if (!solid) continue;
 
         const rx = ARENA.x + cc * state.tileW;
         const ry = ARENA.y + rr * state.tileH;
@@ -1521,6 +1553,8 @@ function draw() {
   ctx.translate(-state.camera.x, -state.camera.y);
 
   // 地形底图（世界坐标，受相机影响）
+  // 新增：时间（用于机关动画）
+  const t = now();
   if (state.terrainGrid) {
     for (let r = 0; r < state.rows; r++) {
       for (let c = 0; c < state.cols; c++) {
@@ -1530,6 +1564,108 @@ function draw() {
         const y = ARENA.y + r * state.tileH;
         ctx.fillStyle = def.color;
         ctx.fillRect(x, y, state.tileW, state.tileH);
+
+        // 新增：机关/陷阱可视化覆盖层
+        if (ch === 'L') {
+          // 地刺熔岩：脉冲红光 + 斜纹
+          const pulse = 0.28 + 0.22 * Math.sin(t * 0.012 + r * 0.8 + c * 0.6);
+          ctx.save();
+          ctx.globalAlpha = pulse;
+          ctx.fillStyle = '#ff2a2a';
+          ctx.fillRect(x, y, state.tileW, state.tileH);
+          ctx.globalAlpha = 0.15 + 0.1 * Math.sin(t * 0.02 + r + c);
+          ctx.strokeStyle = '#ffe066';
+          ctx.lineWidth = 2;
+          for (let i = -state.tileH; i < state.tileW + state.tileH; i += 6) {
+            ctx.beginPath();
+            ctx.moveTo(x + i, y);
+            ctx.lineTo(x + i - 10, y + state.tileH);
+            ctx.stroke();
+          }
+          ctx.restore();
+        } else if (ch === 'S') {
+          // 开关：激活高亮，未激活微弱
+          const sw = state.mechanisms?.switches?.get(`${r},${c}`);
+          const activated = !!(sw && sw.activated);
+          const cx = x + state.tileW / 2;
+          const cy = y + state.tileH / 2;
+          const rr = Math.min(state.tileW, state.tileH) * 0.26;
+          ctx.save();
+          if (activated) {
+            const glow = 0.5 + 0.4 * Math.sin(t * 0.02 + r + c);
+            ctx.fillStyle = 'rgba(255, 236, 105, 0.85)';
+            ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.fill();
+            ctx.globalAlpha = 0.35 + glow * 0.25;
+            ctx.strokeStyle = '#fff6b3';
+            ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(cx, cy, rr + 4, 0, Math.PI * 2); ctx.stroke();
+          } else {
+            ctx.fillStyle = 'rgba(255, 236, 105, 0.4)';
+            ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.restore();
+        } else if (ch === 'O') {
+          // 机关门：开/关不同外观
+          const gate = state.mechanisms?.gates?.get(`${r},${c}`);
+          const open = !!(gate && gate.open);
+          ctx.save();
+          if (open) {
+            // 打开：中间黑色通道，侧边立柱 + 绿色提示
+            const gapW = state.tileW * 0.58;
+            const gapX = x + (state.tileW - gapW) / 2;
+            ctx.fillStyle = '#000';
+            ctx.fillRect(gapX, y + 2, gapW, state.tileH - 4);
+            ctx.fillStyle = '#6b3f1e';
+            ctx.fillRect(x + 2, y + 2, 5, state.tileH - 4);
+            ctx.fillRect(x + state.tileW - 7, y + 2, 5, state.tileH - 4);
+            ctx.globalAlpha = 0.3 + 0.2 * Math.sin(t * 0.02 + r + c);
+            ctx.strokeStyle = '#6aff7a';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x + 1.5, y + 1.5, state.tileW - 3, state.tileH - 3);
+          } else {
+            // 关闭：加横梁/铆钉
+            ctx.strokeStyle = '#3a2412';
+            ctx.lineWidth = 2;
+            const bands = 3;
+            for (let i = 1; i <= bands; i++) {
+              const yy = y + (i * state.tileH) / (bands + 1);
+              ctx.beginPath();
+              ctx.moveTo(x + 3, yy);
+              ctx.lineTo(x + state.tileW - 3, yy);
+              ctx.stroke();
+            }
+            ctx.fillStyle = '#e0c38a';
+            for (let i = 0; i < 3; i++) {
+              ctx.fillRect(x + 6 + i * 10, y + 6, 2, 2);
+              ctx.fillRect(x + 6 + i * 10, y + state.tileH - 8, 2, 2);
+            }
+          }
+          ctx.restore();
+        } else if (ch === 'R') {
+          // 转盘门：旋转条显示状态
+          const door = state.mechanisms?.rotateDoors?.get(`${r},${c}`);
+          const open = !!(door && door.open);
+          const cx = x + state.tileW / 2;
+          const cy = y + state.tileH / 2;
+          const barW = Math.min(state.tileW, state.tileH) * 0.68;
+          const barH = Math.min(state.tileW, state.tileH) * 0.18;
+          const ang = (t * 0.008 + r * 0.4 + c * 0.6) % (Math.PI * 2);
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(ang);
+          ctx.globalAlpha = open ? 0.35 : 0.9;
+          ctx.fillStyle = '#a06bff';
+          ctx.fillRect(-barW / 2, -barH / 2, barW, barH);
+          ctx.restore();
+
+          // 边框与状态色
+          ctx.save();
+          ctx.globalAlpha = 0.35;
+          ctx.strokeStyle = open ? '#79ffa1' : '#ff99ff';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 1.5, y + 1.5, state.tileW - 3, state.tileH - 3);
+          ctx.restore();
+        }
 
         // 可选：妖洞(y)描边，提升可见度（保持黑色填充不变）
         if (ch === 'y') {
@@ -1600,7 +1736,7 @@ function draw() {
     }
   }
 
-  // 新增：特效渲染（扩展 ghost/banish）
+  // 新增：特效渲染（扩展 ghost/banish/lava_damage）
   if (state.effects && state.effects.length) {
     const nowMs = now();
     const remains = [];
@@ -1647,6 +1783,28 @@ function draw() {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('👻', fx.x, y);
+        ctx.restore();
+      } else if (fx.type === 'lava_damage') {
+        // 新增：地刺伤害特效
+        const rise = 15;
+        const y = fx.y - fx.r - 8 - rise * k;
+        const alpha = 1 - k;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#ff3333';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('-15', fx.x, y);
+        
+        // 火焰粒子效果
+        for (let i = 0; i < 3; i++) {
+          const particleX = fx.x + (Math.random() - 0.5) * 20;
+          const particleY = y + (Math.random() - 0.5) * 10;
+          ctx.fillStyle = i % 2 === 0 ? '#ff6666' : '#ffaa00';
+          ctx.fillRect(particleX - 1, particleY - 1, 2, 2);
+        }
         ctx.restore();
       }
 
@@ -2232,6 +2390,103 @@ function aiShootOnce() {
   };
   setTimeout(waitNext, 500);
 }
+
+// 新增：被动机关逻辑（玩家回合开始时触发）
+function triggerPassiveMechanisms() {
+  // 顺序：环境伤害 -> 刷新开关 -> 刷新门/转盘门
+  triggerLavaDamage();
+  updateSwitchStates();
+  updateGateStates();
+  updateRotateDoorStates();
+}
+
+// 工具：判断球心是否在指定瓦片(rr, cc)内
+function isBallOnTile(b, rr, cc) {
+  const rx = ARENA.x + cc * state.tileW;
+  const ry = ARENA.y + rr * state.tileH;
+  return b.x >= rx && b.x < rx + state.tileW && b.y >= ry && b.y < ry + state.tileH;
+}
+
+// 1) 地刺熔岩伤害：玩家与唐僧站在 L 上会在玩家回合开始时扣血
+function triggerLavaDamage() {
+  if (!state.terrainGrid) return;
+  for (const b of state.balls) {
+    if (!b.alive) continue;
+    // 玩家与唐僧受此环境伤害
+    if (b.team !== 'player' && b.team !== 'tangseng') continue;
+    const ch = terrainCodeAt(b.x, b.y);
+    if (ch === 'L') {
+      const dmg = 15; // 每次玩家回合开始时扣血
+      b.damage(dmg);
+      // 伤害提示（与渲染层的 lava_damage 特效匹配）
+      state.effects && state.effects.push({
+        type: 'lava_damage',
+        x: b.x, y: b.y, r: b.r,
+        t0: now(), life: 500
+      });
+    }
+  }
+}
+
+// 2) 刷新开关激活状态：S 上有任意活着的球则为激活
+function updateSwitchStates() {
+  if (!state.terrainGrid) return;
+  const switches = new Map();
+  for (let rr = 0; rr < state.rows; rr++) {
+    for (let cc = 0; cc < state.cols; cc++) {
+      if (state.terrainGrid[rr][cc] !== 'S') continue;
+      let activated = false;
+      for (const b of state.balls) {
+        if (!b.alive) continue;
+        if (isBallOnTile(b, rr, cc)) { activated = true; break; }
+      }
+      switches.set(`${rr},${cc}`, { activated });
+    }
+  }
+  state.mechanisms.switches = switches;
+}
+
+// 3) 刷新机关门 O：邻接的任意 S（上下左右）被激活则打开，否则关闭
+function updateGateStates() {
+  if (!state.terrainGrid) return;
+  const gates = new Map();
+  const getSw = (r, c) => state.mechanisms.switches?.get(`${r},${c}`);
+  for (let rr = 0; rr < state.rows; rr++) {
+    for (let cc = 0; cc < state.cols; cc++) {
+      if (state.terrainGrid[rr][cc] !== 'O') continue;
+      let open = false;
+      const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+      for (const [dr, dc] of dirs) {
+        const r2 = rr + dr, c2 = cc + dc;
+        if (r2 < 0 || r2 >= state.rows || c2 < 0 || c2 >= state.cols) continue;
+        const sw = getSw(r2, c2);
+        if (sw && sw.activated) { open = true; break; }
+      }
+      gates.set(`${rr},${cc}`, { open });
+    }
+  }
+  state.mechanisms.gates = gates;
+}
+
+// 4) 转盘门 R：每个玩家回合开始时在开/关之间切换一次
+function updateRotateDoorStates() {
+  if (!state.terrainGrid) return;
+  if (!state.mechanisms.rotateDoors) state.mechanisms.rotateDoors = new Map();
+  for (let rr = 0; rr < state.rows; rr++) {
+    for (let cc = 0; cc < state.cols; cc++) {
+      if (state.terrainGrid[rr][cc] !== 'R') continue;
+      const key = `${rr},${cc}`;
+      const prev = state.mechanisms.rotateDoors.get(key);
+      if (!prev) {
+        // 初始默认开启
+        state.mechanisms.rotateDoors.set(key, { open: true });
+      } else {
+        prev.open = !prev.open; // 交替切换
+      }
+    }
+  }
+}
+
 function startTurn(team) {
   state.currentTurn = team;
   state.inAction = false;
@@ -2240,6 +2495,11 @@ function startTurn(team) {
   // 新增：开始一个新回合时递增回合计数
   if (team === 'player' || team === 'ai') {
     state.turnCount += 1;
+  }
+
+  // 新增：玩家回合开始时触发被动机关
+  if (team === 'player') {
+    triggerPassiveMechanisms();
   }
 
   // 仅重置当前开局阵营的“已移动”标记
