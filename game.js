@@ -432,6 +432,107 @@ const PHYS = {
   healPerSec: 8
 };
 
+// 神器系统常量
+const ARTIFACTS = {
+  radius: 8,              // 神器半径（球体半径的一半）
+  hitThreshold: 3,        // 被攻击3次后释放神器
+  reflectDamageMultiplier: 1.5,  // 反弹伤害倍数
+  lightningRange: 2.5,    // 闪电范围（2.5个标准球直径）
+  lightningDamage: 25,    // 闪电伤害
+  releaseSpeed: 120,      // 神器释放弹射速度
+  types: {
+    IMMUNITY: 'immunity',    // 免疫反弹神器
+    LIGHTNING: 'lightning'   // 闪电AOE神器
+  },
+  colors: {
+    immunity: '#FFD700',     // 金色 - 免疫神器
+    lightning: '#9370DB'     // 紫色 - 闪电神器
+  }
+};
+
+// 神器实体类
+class Artifact {
+  constructor(type, x, y) {
+    this.id = nextId++;
+    this.type = type;
+    this.x = x;
+    this.y = y;
+    this.r = ARTIFACTS.radius;
+    this.collected = false;
+    this.vx = 0;
+    this.vy = 0;
+    this.pulseTime = 0;
+  }
+  
+  draw(ctx) {
+    if (this.collected) return;
+    
+    // 脉冲效果
+    const pulse = 1 + 0.3 * Math.sin(this.pulseTime * 8);
+    const glowRadius = this.r * pulse;
+    
+    ctx.save();
+    
+    // 外圈光晕
+    ctx.globalAlpha = 0.4;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, glowRadius, 0, Math.PI * 2);
+    ctx.fillStyle = ARTIFACTS.colors[this.type];
+    ctx.fill();
+    
+    // 核心神器
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+    ctx.fillStyle = ARTIFACTS.colors[this.type];
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    
+    // 神器图标
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    
+    const icon = this.type === ARTIFACTS.types.IMMUNITY ? '⚡' : '⛈';
+    ctx.fillText(icon, this.x, this.y + 1);
+    
+    ctx.restore();
+  }
+  
+  update(dt) {
+    if (this.collected) return;
+    
+    this.pulseTime += dt;
+    
+    this.x += this.vx * dt * 60;
+    this.y += this.vy * dt * 60;
+    
+    // 摩擦力
+    this.vx *= PHYS.friction;
+    this.vy *= PHYS.friction;
+    
+    // 边界反弹
+    const l = ARENA.x + this.r, r = ARENA.x + ARENA.w - this.r;
+    const t = ARENA.y + this.r, d = ARENA.y + ARENA.h - this.r;
+    
+    if (this.x < l) { this.x = l; this.vx = -this.vx * PHYS.wallBounce; }
+    else if (this.x > r) { this.x = r; this.vx = -this.vx * PHYS.wallBounce; }
+    
+    if (this.y < t) { this.y = t; this.vy = -this.vy * PHYS.wallBounce; }
+    else if (this.y > d) { this.y = d; this.vy = -this.vy * PHYS.wallBounce; }
+  }
+  
+  checkPickup(ball) {
+    if (this.collected || !ball.alive) return false;
+    
+    const dist = Math.hypot(this.x - ball.x, this.y - ball.y);
+    return dist <= this.r + ball.r;
+  }
+}
+
 const RULES = {
   enemyCountFactorMin: 1.5, // 敌人数最小倍数
   enemyCountFactorMax: 3.0, // 敌人数最大倍数
@@ -762,7 +863,12 @@ class Ball {
     this.vx = 0; this.vy = 0;
     this.alive = true;
     this.movedThisTurn = false; // 新增：本回合是否已主动移动
-    this.caveHome = opts.caveHome || null; // 新增：妖洞归属区域 { x, y, r }
+    this.caveHome = opts.caveHome || null; // 归属妖洞（若为敌人）
+
+    // 新增：神器属性
+    this.artifactType = null;       // ARTIFACTS.types.IMMUNITY | ARTIFACTS.types.LIGHTNING | null
+    this.artifactActive = false;    // 是否激活
+    this.artifactHits = 0;          // 被攻击计数（达到阈值后释放）
   }
   isMoving() {
     return Math.hypot(this.vx, this.vy) > PHYS.stopSpeed;
@@ -797,6 +903,7 @@ class Ball {
 // 游戏状态
 const state = {
   balls: [],
+  artifacts: [],         // 神器数组
   currentTurn: 'player', // 'player' | 'ai' | 'end'
   turnCount: 0,          // 新增：累计回合数（每次开始 player 或 ai 回合 +1）
   clears: 0,             // 新增：已通关次数（胜利后 +1，用于提升难度）
@@ -948,22 +1055,13 @@ function resetGame() {
   });
   state.balls.push(ts);
 
-  // 治疗井：H 或随机两口（无 H 时）
-  const defaultWells = [
-    { x: ARENA.x + ARENA.w - 160, y: ARENA.y + 140, r: 22 },
-    { x: ARENA.x + ARENA.w - 100, y: ARENA.y + 220, r: 22 },
-    { x: ARENA.x + ARENA.w - 220, y: ARENA.y + 200, r: 22 }
-  ];
-  const wellsFromMap = (state.spawns?.wells?.length
-    ? state.spawns.wells.map(rc => ({ ...tileCenter(rc), r: 22 }))
-    : null
-  );
-  if (wellsFromMap) {
-    state.healWells = wellsFromMap;
-  } else {
-    const rnd = generateRandomHealWells(2);
-    state.healWells = rnd.length >= 2 ? rnd : defaultWells.slice(0, 2);
-  }
+  // 设定治疗井（使用预设列表）
+  state.healWells = HEAL_WELLS.map(x => ({ ...x }));
+
+  // 新增：初始化神器（免疫、闪电）在安全位置
+  state.artifacts = [];
+  state.artifacts.push(new Artifact(ARTIFACTS.types.IMMUNITY, ARENA.x + 140, ARENA.y + 140));
+  state.artifacts.push(new Artifact(ARTIFACTS.types.LIGHTNING, ARENA.x + ARENA.w - 220, ARENA.y + ARENA.h - 140));
 
   // 敌人数量：一般为我方的 1.5~3 倍；若地图 E 点更多，则至少等于地图数量
   const playerCount = state.balls.filter(b => b.team === 'player').length;
@@ -1239,7 +1337,11 @@ function resolveCollision(a, b) {
   const rvx = b.vx - a.vx;
   const rvy = b.vy - a.vy;
   const relVelAlongNormal = rvx * nx + rvy * ny;
-  if (relVelAlongNormal > 0) return { relSpeed: Math.abs(relVelAlongNormal) };
+  if (relVelAlongNormal > 0) return { 
+    relSpeed: Math.abs(relVelAlongNormal),
+    nx: nx,
+    ny: ny 
+  };
 
   // 弹性碰撞（法向分量交换）
   const e = PHYS.collisionRestitution;
@@ -1253,11 +1355,15 @@ function resolveCollision(a, b) {
   b.vx += ix / b.m;
   b.vy += iy / b.m;
 
-  return { relSpeed: Math.abs(relVelAlongNormal) };
+  return { 
+    relSpeed: Math.abs(relVelAlongNormal),
+    nx: nx,
+    ny: ny 
+  };
 }
 
 // 碰撞伤害（同阵营不掉血；敌方有反击属性会反伤）
-function applyHitDamage(a, b, relSpeed) {
+function applyHitDamage(a, b, relSpeed, col) {
   if (!a.alive || !b.alive) return;
 
   const sameTeam = (a.team === b.team) || (a.team === 'player' && b.team === 'tangseng') || (a.team === 'tangseng' && b.team === 'player');
@@ -1272,7 +1378,30 @@ function applyHitDamage(a, b, relSpeed) {
   if (t - last < PHYS.pairHitCooldownMs) return;
   state.pairHitAt.set(key, t);
 
-  // 依据“当前回合”决定主伤害方向（修复：避免我方在非反击的情况下被秒）
+  // 工具函数：释放神器（掉落并弹射）
+  function releaseArtifactFrom(defender, fromAttacker) {
+    const ttype = defender.artifactType;
+    if (!ttype) return;
+    defender.artifactActive = false;
+    defender.artifactType = null;
+    defender.artifactHits = 0;
+    const drop = new Artifact(ttype, defender.x, defender.y);
+    // 弹射方向：从攻击者指向防守者（若无攻击者或 col，可用位置差向量）
+    let nx = 0, ny = -1; // 兜底一个方向
+    if (col && typeof col.nx === 'number' && typeof col.ny === 'number') {
+      nx = col.nx; ny = col.ny;
+    } else if (fromAttacker) {
+      const dx = defender.x - fromAttacker.x;
+      const dy = defender.y - fromAttacker.y;
+      const len = Math.hypot(dx, dy) || 1;
+      nx = dx / len; ny = dy / len;
+    }
+    drop.vx = nx * ARTIFACTS.releaseSpeed;
+    drop.vy = ny * ARTIFACTS.releaseSpeed;
+    state.artifacts.push(drop);
+  }
+
+  // 依据“当前回合”决定主伤害方向
   const isAllied = (x) => (x.team === 'player' || x.team === 'tangseng');
   const isEnemy = (x) => x.team === 'enemy';
 
@@ -1287,7 +1416,6 @@ function applyHitDamage(a, b, relSpeed) {
       ? (isEnemy(a) ? a : (isEnemy(b) ? b : null))
       : (isAllied(a) ? a : (isAllied(b) ? b : null)));
 
-    // 如果这次碰撞不是敌对双方直接交战（例如友军互撞），直接返回
     if (!attacker || !defender) return;
 
     // 单次对唐僧伤害上限（锁定时更低）
@@ -1297,16 +1425,39 @@ function applyHitDamage(a, b, relSpeed) {
       dmgEff = Math.min(dmgEff, cap);
     }
 
-    defender.damage(dmgEff);
+    // 新增：神器处理（只在“防守方”承伤时触发）
+    let skipDefenderDamage = false;
 
-    // 敌方有反击时，攻击方再承受一半反伤
+    if (defender.artifactActive && defender.artifactType) {
+      // 计数（被攻击次数）
+      defender.artifactHits = (defender.artifactHits || 0) + 1;
+
+      if (defender.artifactType === ARTIFACTS.types.IMMUNITY) {
+        // 免疫伤害与反弹
+        skipDefenderDamage = true;
+        const reflect = Math.round(dmgEff * ARTIFACTS.reflectDamageMultiplier);
+        attacker.damage(Math.max(PHYS.minDamage, reflect));
+      }
+
+      // 达到阈值，释放神器（掉落为场景物体）
+      if (defender.artifactHits >= ARTIFACTS.hitThreshold) {
+        releaseArtifactFrom(defender, attacker);
+      }
+    }
+
+    // 正常承伤（若未被免疫）
+    if (!skipDefenderDamage) {
+      defender.damage(dmgEff);
+    }
+
+    // 敌方有反击时，攻击方再承受一半反伤（保留原有规则）
     if (defender.team === 'enemy' && defender.retaliate) {
       attacker.damage(Math.floor(dmgEff / 2));
     }
     return;
   }
 
-  // 回退：若处于非“player/ai”状态，按原速度大小规则（极少用到）
+  // 回退：若处于非“player/ai”状态
   const speedA = Math.hypot(a.vx, a.vy);
   const speedB = Math.hypot(b.vx, b.vy);
   const attacker = (speedA >= speedB) ? a : b;
@@ -1317,7 +1468,27 @@ function applyHitDamage(a, b, relSpeed) {
     const cap = state.tangLocked ? 18 : 35;
     dmgEff = Math.min(dmgEff, cap);
   }
-  defender.damage(dmgEff);
+
+  // 新增：神器处理（回退分支同样适用）
+  let skipDefenderDamage = false;
+
+  if (defender.artifactActive && defender.artifactType) {
+    defender.artifactHits = (defender.artifactHits || 0) + 1;
+
+    if (defender.artifactType === ARTIFACTS.types.IMMUNITY) {
+      skipDefenderDamage = true;
+      const reflect = Math.round(dmgEff * ARTIFACTS.reflectDamageMultiplier);
+      attacker.damage(Math.max(PHYS.minDamage, reflect));
+    }
+
+    if (defender.artifactHits >= ARTIFACTS.hitThreshold) {
+      releaseArtifactFrom(defender, attacker);
+    }
+  }
+
+  if (!skipDefenderDamage) {
+    defender.damage(dmgEff);
+  }
   if (defender.team === 'enemy' && defender.retaliate) {
     attacker.damage(Math.floor(dmgEff / 2));
   }
@@ -1354,7 +1525,7 @@ function update(dt) {
       const b = state.balls[j];
       if (!b.alive) continue;
       const col = resolveCollision(a, b);
-      if (col) applyHitDamage(a, b, col.relSpeed);
+      if (col) applyHitDamage(a, b, col.relSpeed, col);
     }
   }
 
@@ -1363,6 +1534,29 @@ function update(dt) {
     if (!b.alive) continue;
     if ((state.healWells || []).some(w => inCircle(b.x, b.y, w))) {
       b.heal(dt);
+    }
+  }
+
+  // 新增：神器更新与拾取
+  if (Array.isArray(state.artifacts)) {
+    // 更新神器运动
+    for (const af of state.artifacts) {
+      af.update(dt);
+    }
+    // 拾取检测：任意活着的球体接触未被拾取的神器
+    for (const af of state.artifacts) {
+      if (af.collected) continue;
+      for (const b of state.balls) {
+        if (!b.alive) continue;
+        if (af.checkPickup(b)) {
+          af.collected = true;
+          b.artifactType = af.type;
+          b.artifactActive = true;
+          b.artifactHits = 0;
+          // 可选：拾取闪光特效（复用现有效果系统的话可在此加入）
+          break;
+        }
+      }
     }
   }
 
@@ -1736,6 +1930,13 @@ function draw() {
     }
   }
 
+  // 新增：绘制地图上的神器（在绘制球体之前）
+  if (Array.isArray(state.artifacts)) {
+    for (const af of state.artifacts) {
+      af.draw(ctx);
+    }
+  }
+
   // 新增：特效渲染（扩展 ghost/banish/lava_damage）
   if (state.effects && state.effects.length) {
     const nowMs = now();
@@ -1806,6 +2007,40 @@ function draw() {
           ctx.fillRect(particleX - 1, particleY - 1, 2, 2);
         }
         ctx.restore();
+      } else if (fx.type === 'lightning_bolt') {
+        // 闪电连线特效
+        const alpha = 1 - k;
+        
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = '#9370DB';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([2, 2]);
+        
+        // 添加闪烁效果
+        if (Math.sin(k * Math.PI * 6) > 0) {
+          ctx.beginPath();
+          ctx.moveTo(fx.fromX, fx.fromY);
+          ctx.lineTo(fx.toX, fx.toY);
+          ctx.stroke();
+        }
+        
+        ctx.restore();
+      } else if (fx.type === 'lightning_aoe') {
+        // 闪电AOE范围特效
+        const alpha = (1 - k) * 0.3;
+        
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = '#9370DB';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y, fx.range * (0.8 + 0.2 * k), 0, Math.PI * 2);
+        ctx.stroke();
+        
+        ctx.restore();
       }
 
       remains.push(fx);
@@ -1824,6 +2059,17 @@ function draw() {
       ctx.strokeStyle = COLORS.select;
       ctx.lineWidth = 2;
       ctx.stroke();
+    }
+
+    // 神器指示环（激活时显示）
+    if (b.artifactActive && b.artifactType) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2);
+      ctx.strokeStyle = (ARTIFACTS.colors && ARTIFACTS.colors[b.artifactType]) ? ARTIFACTS.colors[b.artifactType] : '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 球体
@@ -2393,11 +2639,12 @@ function aiShootOnce() {
 
 // 新增：被动机关逻辑（玩家回合开始时触发）
 function triggerPassiveMechanisms() {
-  // 顺序：环境伤害 -> 刷新开关 -> 刷新门/转盘门
+  // 顺序：环境伤害 -> 刷新开关 -> 刷新门/转盘门 -> 闪电神器效果
   triggerLavaDamage();
   updateSwitchStates();
   updateGateStates();
   updateRotateDoorStates();
+  triggerLightningArtifacts();
 }
 
 // 工具：判断球心是否在指定瓦片(rr, cc)内
@@ -2483,6 +2730,63 @@ function updateRotateDoorStates() {
       } else {
         prev.open = !prev.open; // 交替切换
       }
+    }
+  }
+}
+
+// 5) 闪电神器效果：玩家回合开始时触发闪电AOE伤害
+function triggerLightningArtifacts() {
+  const standardBallRadius = 16; // 标准球半径
+  const lightningRange = ARTIFACTS.lightningRange * standardBallRadius * 2; // 2.5个标准球直径
+  
+  for (const caster of state.balls) {
+    if (!caster.alive || caster.artifactType !== ARTIFACTS.types.LIGHTNING || !caster.artifactActive) {
+      continue;
+    }
+    
+    // 寻找范围内的敌对目标
+    const targets = [];
+    for (const target of state.balls) {
+      if (!target.alive || target === caster) continue;
+      
+      // 检查是否为敌对关系
+      const sameTeam = (caster.team === target.team) || 
+                      (caster.team === 'player' && target.team === 'tangseng') || 
+                      (caster.team === 'tangseng' && target.team === 'player');
+      if (sameTeam) continue;
+      
+      const dist = Math.hypot(target.x - caster.x, target.y - caster.y);
+      if (dist <= lightningRange) {
+        targets.push(target);
+      }
+    }
+    
+    // 对范围内目标造成闪电伤害
+    for (const target of targets) {
+      target.damage(ARTIFACTS.lightningDamage);
+      
+      // 添加闪电特效
+      state.effects.push({
+        type: 'lightning_bolt',
+        fromX: caster.x,
+        fromY: caster.y,
+        toX: target.x,
+        toY: target.y,
+        t0: now(),
+        life: 400
+      });
+    }
+    
+    if (targets.length > 0) {
+      // 添加闪电AOE特效
+      state.effects.push({
+        type: 'lightning_aoe',
+        x: caster.x,
+        y: caster.y,
+        range: lightningRange,
+        t0: now(),
+        life: 600
+      });
     }
   }
 }
