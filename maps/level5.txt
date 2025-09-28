@@ -1,0 +1,9 @@
+# name=火焰山
+# turnsToFailure=18
+# tutorial=0
+wwwwwwwwwwwwwwwwwwww
+w.1..L..E..mm..G..Tw
+w..LLL..E..gg..E..w
+w..m..S..R..gg..g..w
+w..m..O..ggg..E..g.w
+wwwwwwwwwwwwwwwwwwww

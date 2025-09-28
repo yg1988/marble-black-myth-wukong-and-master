@@ -1,23 +1,48 @@
 {
   "description": "Rescue TangSeng Mini Game",
   "packOptions": {
-    "ignore": [],
-    "include": []
+    "ignore": [
+      { "type": "file",  "value": "map-tools.js" },
+      { "type": "suffix","value": ".svg" },
+      { "type": "glob",  "value": "maps_fixed/**" },
+      { "type": "file",  "value": "index.html" }
+    ]
   },
   "miniprogramRoot": "./",
   "projectname": "RescueTangSeng",
-  "appid": "touristappid",
+  "appid": "wx3e6104d0fd926745",
   "setting": {
     "ignoreDevUnusedFiles": true,
     "compileHotReLoad": true,
     "urlCheck": false,
     "es6": true,
     "minified": false,
-    "enhance": true
+    "enhance": true,
+    "postcss": false,
+    "compileWorklet": false,
+    "uglifyFileName": false,
+    "uploadWithSourceMap": true,
+    "packNpmManually": false,
+    "packNpmRelationList": [],
+    "minifyWXSS": true,
+    "minifyWXML": true,
+    "localPlugins": false,
+    "disableUseStrict": false,
+    "useCompilerPlugins": false,
+    "condition": false,
+    "swc": false,
+    "disableSWC": true,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    }
   },
   "compileType": "game",
   "simulatorType": "wechat",
   "simulatorPluginLibVersion": {},
   "cloudfunctionRoot": "",
-  "condition": {}
+  "condition": {},
+  "isGameTourist": false,
+  "editorSetting": {}
 }

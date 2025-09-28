@@ -1,0 +1,9 @@
+# name=黄凤岭
+# turnsToFailure=12
+# tutorial=0
+wwwwwwwwwwwwwwwwwwww
+w.1....gE.....T..G.w
+w..........mmmm....w
+w.ggg......mdds....w
+w.gfg......msss....w
+wwwwwwwwwwwwwwwwwwww

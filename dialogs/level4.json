@@ -1,0 +1,27 @@
+{
+  "opening": [
+    { "name": "沙僧", "text": "峡谷狭窄，易遭伏击。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
+    { "name": "八戒", "text": "我这就去探个虚实！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+  ],
+  "triggers": {
+    "artifact_pickup": [
+      {
+        "when": { "type": "immunity", "team": "player" },
+        "first_time": true,
+        "dialog": [
+          { "name": "沙僧", "text": "护甲在身，避其锋芒，以守为攻。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+        ]
+      }
+    ],
+    "enter_tile": [
+      {
+        "rect": { "r1": 14, "c1": 20, "r2": 16, "c2": 24 },
+        "team": "player",
+        "first_time": true,
+        "dialog": [
+          { "name": "孙悟空", "text": "看那边的转门机关，或许能借力打力。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+        ]
+      }
+    ]
+  }
+}

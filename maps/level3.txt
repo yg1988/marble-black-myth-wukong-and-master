@@ -1,0 +1,9 @@
+# name=黑风山
+# turnsToFailure=14
+# tutorial=0
+wwwwwwwwwwwwwwwwwwww
+w.1..y..E..gg..G..Tw
+w..yyy..mm..E..gg..w
+w..g..mmm..sss..E..w
+w..g..ddd..ggg..g..w
+wwwwwwwwwwwwwwwwwwww

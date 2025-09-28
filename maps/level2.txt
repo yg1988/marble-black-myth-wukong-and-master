@@ -1,0 +1,9 @@
+# name=平顶山
+# turnsToFailure=14
+# tutorial=0
+wwwwwwwwwwwwwwwwwwww
+w.1..g..E...m...G.Tw
+w..mmm..E..sss..O..w
+w..g..S..mm..R..g..w
+w..d..L..ggg..E..g.w
+wwwwwwwwwwwwwwwwwwww

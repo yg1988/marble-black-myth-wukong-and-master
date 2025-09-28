@@ -1,0 +1,25 @@
+{
+  "opening": [
+    { "name": "唐僧", "text": "此地妖气甚重，切勿轻敌。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" }
+  ],
+  "triggers": {
+    "enter_tile": [
+      {
+        "tiles": [ [5, 8], [5, 9] ],
+        "first_time_any_team": true,
+        "dialog": [
+          { "name": "八戒", "text": "这地方有些古怪……", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+        ]
+      }
+    ],
+    "artifact_pickup": [
+      {
+        "when": { "type": "immunity", "team": "player" },
+        "first_time": true,
+        "dialog": [
+          { "name": "沙僧", "text": "免疫护甲？可保一时周全。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+        ]
+      }
+    ]
+  }
+}

@@ -12,6 +12,23 @@ canvas.height = Math.floor(H * DPR);
 const ctx = canvas.getContext('2d');
 ctx.scale(DPR, DPR);
 
+// 顶层新增：确保 images 分包已加载（H5 环境自动跳过）
+async function ensureImagesSubpackageLoaded() {
+  try {
+    if (typeof wx === 'object' && wx && typeof wx.loadSubpackage === 'function') {
+      await new Promise((resolve, reject) => {
+        wx.loadSubpackage({
+          name: 'images',
+          success: resolve,
+          fail: reject
+        });
+      });
+    }
+  } catch (e) {
+    try { console.warn('[subpkg] load images failed', e); } catch (_) {}
+  }
+}
+
 // 图片加载（微信/浏览器兼容）
 function createImageCompat() {
   try {
@@ -23,18 +40,73 @@ function createImageCompat() {
 function loadImageToCache(src, cache) {
   if (!src) return Promise.resolve(null);
   if (!cache) cache = new Map();
-  if (cache.has(src)) {
-    const img = cache.get(src);
+  const norm = safeAssetPath(src);
+  if (cache.has(norm)) {
+    const img = cache.get(norm);
     if (img && img.width) return Promise.resolve(img);
   }
   return new Promise((resolve) => {
     const img = createImageCompat();
     if (!img) return resolve(null);
-    img.onload = () => { cache.set(src, img); resolve(img); };
-    img.onerror = () => resolve(null);
-    img.src = src;
+    img.onload = () => { cache.set(norm, img); resolve(img); };
+    img.onerror = () => {
+      try { console.warn('[avatar] failed to load:', norm); } catch (_) {}
+      resolve(null);
+    };
+    img.src = norm;
   });
 }
+
+// 规范化资源路径，修复可能包含的百分号编码（例如 %E6%82%9F%E7%A9%BA.png）
+// 新增：跨环境文本资源读取（微信小游戏 / 浏览器）
+async function readTextAsset(url) {
+  if (!url) return null;
+  // 微信小游戏环境：使用文件系统管理器读取打包资源
+  try {
+    if (typeof wx !== 'undefined' && wx.getFileSystemManager) {
+      const fs = wx.getFileSystemManager();
+      return await new Promise((resolve) => {
+        fs.readFile({
+          filePath: url,
+          encoding: 'utf-8',
+          success: (res) => resolve(typeof res.data === 'string' ? res.data : String(res.data || '')),
+          fail: () => resolve(null)
+        });
+      });
+    }
+  } catch (_) {}
+  // 浏览器环境：使用 fetch 获取文本
+  try {
+    if (typeof fetch === 'function') {
+      const res = await fetch(url, { cache: 'no-cache' });
+      if (!res.ok) return null;
+      const txt = await res.text();
+      return txt;
+    }
+  } catch (_) {}
+  return null;
+}
+function safeAssetPath(src) {
+  try {
+    if (!src || typeof src !== 'string') return src;
+    // 仅解码百分号编码，失败则原样返回
+    const decoded = decodeURIComponent(src);
+    return decoded;
+  } catch (_) {
+    return src;
+  }
+}
+
+// 将 images/icons/*.svg 优先替换为 .png，用于小游戏/兼容环境
+function toPngIfIcon(p) {
+  try {
+    if (typeof p === 'string' && p.startsWith('images/icons/') && /\.svg(\?.*)?$/i.test(p)) {
+      return p.replace(/\.svg(\?.*)?$/i, '.png');
+    }
+  } catch (_) {}
+  return p;
+}
+
 // 头像预加载（独立缓存）
 const AVATAR_CACHE = new Map();
 const AVATAR_PENDING = new Set();
@@ -50,8 +122,21 @@ function requestAvatar(src) {
 // 新增：通用图标缓存与出口图标路径、加载去重集合
 const ICON_CACHE = new Map();
 const ICON_PENDING = new Set();
-const EXIT_ICON_SRC = 'images/icons/chukou.svg';
-const HEAL_ICON_SRC = 'images/icons/fountain-water-home-park-splash-decoration.svg';
+const EXIT_ICON_SRC = 'images/icons/chukou.png';
+const HEAL_ICON_SRC = 'images/icons/fountain-water-home-park-splash-decoration.png';
+// 全身像资源映射（用于对白与“请菩萨”等场景头像）
+const FULLBODY_MAP = {
+  '悟空': 'images/fullbody/wukong.png',
+  '孙悟空': 'images/fullbody/wukong.png',
+  '唐僧': 'images/fullbody/tangseng.jpg',
+  '观世音菩萨': 'images/fullbody/pusa.png',
+  '菩萨': 'images/fullbody/pusa.png',
+  '八戒': 'images/fullbody/bajie.png',
+  '猪八戒': 'images/fullbody/bajie.png',
+  '沙僧': 'images/fullbody/shaseng.png',
+  '白龙马': 'images/fullbody/bailongma.png',
+  '小白龙': 'images/fullbody/xiaobailong.png'
+};
 function requestIcon(src) {
   if (!src) return;
   if (ICON_CACHE.has(src) || ICON_PENDING.has(src)) return;
@@ -185,15 +270,61 @@ function drawExitBadgeAtRight(ctx) {
   ctx.restore();
 }
 
+function applyTriggerActor(items, ball) {
+    // 若未在对白项里显式声明使用触发者，则默认让第 1 句显示触发者
+    const hasExplicitTrigger = Array.isArray(items) && items.some(it =>
+        it && (it.name === '@trigger' || it.avatarSrc === '@trigger' || it.actor === 'trigger')
+    );
+
+    const sideForTeam = (tm) => {
+        if (tm === 'player') return 'left';
+        if (tm === 'tangseng') return 'right';
+        return 'left'; // 敌方或其他默认左
+    };
+
+    return (items || []).map((it, idx) => {
+        const out = { ...it };
+        const useTrigger = (out.name === '@trigger') || (out.avatarSrc === '@trigger') || (out.actor === 'trigger') || (!hasExplicitTrigger && idx === 0);
+
+        if (useTrigger) {
+            // 姓名：若显式占位或默认第 1 句，则使用触发球姓名（保留已有 name 时，@trigger 才覆盖）
+            if (out.name === '@trigger' || (!hasExplicitTrigger && idx === 0)) {
+                out.name = ball?.name || out.name;
+            }
+            // 头像：显式占位或默认第 1 句，用触发球头像（后续 startDialogue 会将 icons 规范化为全身像）
+            if (out.avatarSrc === '@trigger' || (!hasExplicitTrigger && idx === 0)) {
+                out.avatarSrc = ball?.avatarSrc || out.avatarSrc;
+            }
+            // 侧边：若未提供，则按触发者阵营智能设置
+            if (!out.side) {
+                out.side = sideForTeam(ball?.team);
+            }
+        } else {
+            // 非触发者项：若缺少 side，则按原内容保持，或兜底左侧
+            if (!out.side) out.side = 'left';
+        }
+        return out;
+    });
+}
+
 function startDialogue(items, onComplete) {
   const d = state.dialog;
   d.active = true;
   d.idx = 0;
-  d.items = Array.isArray(items) ? items.slice() : [];
+  // 统一对话头像：优先使用 FULLBODY_MAP；若传入的是 icons 头像则替换为 fullbody，并规范化路径
+  const normalized = Array.isArray(items) ? items.map(it => {
+    const name = it && it.name ? String(it.name) : '';
+    const mapped = FULLBODY_MAP[name] || null;
+    const isIcon = typeof it.avatarSrc === 'string' && it.avatarSrc.startsWith('images/icons/');
+    const rawAvatar = mapped || (isIcon ? (FULLBODY_MAP['悟空'] || 'images/fullbody/wukong.png') : it.avatarSrc);
+    const finalAvatar = safeAssetPath(rawAvatar || (FULLBODY_MAP['悟空'] || 'images/fullbody/wukong.png'));
+    return { ...it, avatarSrc: finalAvatar };
+  }) : [];
+  d.items = normalized;
   d.onComplete = (typeof onComplete === 'function') ? onComplete : null; // 新增：结束回调
   d.choiceRects = null; // 新增：当前对白项的选项按钮区域
   if (!d.imgCache) d.imgCache = new Map();
-  // 预加载头像
+  // 预加载头像（使用规范化后的 d.items）
   (async () => {
     for (const it of d.items) {
       if (it && it.avatarSrc) {
@@ -250,10 +381,28 @@ function drawDialogue() {
 
   // 圆形头像（半嵌入面板）
   const side = (item.side === 'right') ? 'right' : 'left';
-  const img = d.imgCache && item.avatarSrc ? d.imgCache.get(item.avatarSrc) : null;
+  // 优先从对话缓存取，兜底从全局头像缓存取
+  let img = null;
+  if (d.imgCache && item.avatarSrc) {
+    img = d.imgCache.get(item.avatarSrc) || AVATAR_CACHE.get(item.avatarSrc) || null;
+  }
+  // 若未命中，触发一次懒加载（避免重复请求由 pending 集合保护）
+  if (!img && item.avatarSrc) {
+    try {
+      requestAvatar(item.avatarSrc);
+      // 同步加载到对话专用缓存，加载完成后下一帧可显示
+      loadImageToCache(item.avatarSrc, d.imgCache).catch(() => {});
+    } catch (_) {}
+  }
 
-  // 头像直径与位置：圆心在面板顶边 => 一半在面板内、一半在外
-  const avD = Math.min(Math.max(panelH * 1.05, 96), Math.min(200, H * 0.42));
+  // 头像直径与位置（小屏适配：在小宽度设备上缩小头像，避免遮挡）
+  const shortSide = Math.min(W, H);
+  let avD = Math.min(Math.max(panelH * 0.9, 88), Math.min(160, H * 0.32)); // 基准尺寸
+  if (shortSide <= 360) avD *= 0.68;      // 极小屏（如老款小屏手机）
+  else if (shortSide <= 400) avD *= 0.75; // 小屏
+  else if (shortSide <= 430) avD *= 0.82; // 中小屏
+  avD = Math.max(72, Math.round(avD));    // 保底与取整
+
   const avR = avD / 2;
   const pad = 16;
   const cx = (side === 'left')
@@ -308,10 +457,26 @@ function drawDialogue() {
   const textMaxW = panelW - textPad * 2 - leftInset - rightInset;
   const textY = panelY + textPad;
 
-  // 是否存在选项；若有，为选项预留高度
+  // 是否存在选项；若有，为选项预留高度（根据按钮数量动态计算）
   const hasChoices = Array.isArray(item.choices) && item.choices.length > 0;
-  const choicesH = hasChoices ? 42 : 0;           // 面板内按钮区高度
-  const choicesGapTop = hasChoices ? 8 : 0;       // 正文与按钮区之间的间距
+  let choicesH = 0;           // 面板内按钮区高度（动态计算）
+  let choicesGapTop = 0;      // 正文与按钮区之间的间距
+  let measuredChoices = null;
+  if (hasChoices) {
+    ctx.font = '15px sans-serif';
+    const gap = 12;
+    const btnH = 34;
+    const btns = item.choices.map(c => {
+      const text = String(c.text || '');
+      const tw = ctx.measureText(text).width;
+      const w = Math.max(80, Math.min(textMaxW, tw + 28));
+      return { w, h: btnH, text };
+    });
+    const totalH = btns.length * btnH + (btns.length - 1) * gap;
+    choicesH = totalH;
+    choicesGapTop = 8;
+    measuredChoices = { gap, btnH, btns, totalH };
+  }
 
   // 名称
   ctx.fillStyle = '#ffffff';
@@ -343,36 +508,49 @@ function drawDialogue() {
     const areaW = textMaxW;
     const areaY = panelY + panelH - textPad - choicesH;
 
-    // 计算按钮尺寸并水平居中排布
+    // 竖排按钮：左对齐，逐个向下排列，避免水平溢出
     ctx.font = '15px sans-serif';
-    const gap = 12;
-    const btns = item.choices.map(c => {
-      const tw = ctx.measureText(String(c.text || '')).width;
-      return { w: Math.max(80, tw + 28), h: 34, text: String(c.text || '') };
-    });
-    const totalW = btns.reduce((s, b) => s + b.w, 0) + gap * (btns.length - 1);
-    let x = Math.max(areaX, areaX + (areaW - totalW) / 2);
-    const y = areaY + (choicesH - 34) / 2;
+    const gap = measuredChoices ? measuredChoices.gap : 12;
+    const btnH = measuredChoices ? measuredChoices.btnH : 34;
 
     d.choiceRects = [];
+    let y = areaY;
+    const btns = measuredChoices ? measuredChoices.btns : item.choices.map(c => {
+      const text = String(c.text || '');
+      const tw = ctx.measureText(text).width;
+      const w = Math.max(80, Math.min(areaW, tw + 28));
+      return { w, h: btnH, text };
+    });
     btns.forEach((b, i) => {
-      // 背板
-      drawRoundedRect(ctx, x, y, b.w, b.h, 8);
+      const bw = b.w;
+
+      drawRoundedRect(ctx, areaX, y, bw, btnH, 8);
       ctx.fillStyle = '#2a4a6b';
       ctx.fill();
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#69b1ff88';
       ctx.stroke();
-      // 文本
-      ctx.fillStyle = '#eaf4ff';
-      const tw = ctx.measureText(b.text).width;
-      ctx.fillText(b.text, x + (b.w - tw) / 2, y + b.h / 2 + 5);
 
-      d.choiceRects.push({ x, y, w: b.w, h: b.h, index: i });
-      x += b.w + gap;
+      // 文本（超长自动截断省略）
+      const text = b.text;
+      let show = text;
+      let tw = ctx.measureText(show).width;
+      const maxTextW = bw - 20;
+      if (tw > maxTextW) {
+        while (show.length > 0 && ctx.measureText(show + '…').width > maxTextW) {
+          show = show.slice(0, -1);
+        }
+        show = show + '…';
+        tw = ctx.measureText(show).width;
+      }
+      ctx.fillStyle = '#eaf4ff';
+      ctx.fillText(show, areaX + (bw - tw) / 2, y + btnH / 2 + 5);
+
+      d.choiceRects.push({ x: areaX, y, w: bw, h: btnH, index: i });
+      y += btnH + gap;
     });
 
-    // 左下角“请选择”小提示（在面板内）
+    // 左下角“请选择”提示（保持在面板内）
     ctx.font = '12px sans-serif';
     ctx.fillStyle = '#9fb4d9';
     ctx.fillText('请选择', areaX, panelY + panelH - 6);
@@ -389,6 +567,42 @@ let caf = globalThis.cancelAnimationFrame || (id => clearTimeout(id));
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const len = (x, y) => Math.hypot(x, y);
+
+// 顶层工具函数：计算地图物理边界
+function getMapBounds() {
+  const hasMap =
+    state && state.cols && state.rows &&
+    state.tileW && state.tileH &&
+    state.mapX != null && state.mapY != null;
+
+  if (!hasMap) {
+    // 地图尚未就绪时安全回退到 ARENA，避免早期阶段出错
+    return {
+      l: ARENA.x,
+      r: ARENA.x + ARENA.w,
+      t: ARENA.y,
+      d: ARENA.y + ARENA.h,
+      x: ARENA.x,
+      y: ARENA.y,
+      w: ARENA.w,
+      h: ARENA.h,
+    };
+  }
+
+  const w = state.cols * state.tileW;
+  const h = state.rows * state.tileH;
+
+  return {
+    l: state.mapX,
+    r: state.mapX + w,
+    t: state.mapY,
+    d: state.mapY + h,
+    x: state.mapX,
+    y: state.mapY,
+    w,
+    h,
+  };
+}
 
 // 颜色与样式
 const COLORS = {
@@ -407,7 +621,10 @@ const COLORS = {
   dragLine: '#ffee88',
   uiButton: '#1f3b5b',
   uiButtonText: '#ffffff',
-  text: '#d9e2ef'
+  text: '#d9e2ef',
+  // 新增：边界颜色（蓝黑色）
+  arenaBoundary: '#0b2d4d',
+  mapBoundary: '#0b2d4d'
 };
 
 // 对话 UI 参数
@@ -422,15 +639,18 @@ const DIALOG_UI = {
 const PHYS = {
   wallBounce: 0.9,
   friction: 0.992,
-  stopSpeed: 8e-3,
+  stopSpeed: 0.03,
   collisionRestitution: 0.98,
   maxPull: 140,      // 拖拽最大长度（像素）
   powerK: 1.5,       // 力量转换系数（原先较小，现调大到 2.5）
   damageK: 2.5,       // 伤害与相对速度的换算系数（可调）
   minDamage: 1,
   pairHitCooldownMs: 220, // 同一对碰撞的伤害冷却（避免重复结算）
-  healPerSec: 8
+  healPerSec: 8,
+  nearStopSpeed: 0.06 // 新增：接近静止的阈值（用于放宽“可继续操作/切换”判定）
 };
+
+const DEFAULT_BALL_R = 16;
 
 // 神器系统常量
 const ARTIFACTS = {
@@ -559,7 +779,7 @@ const ARENA = {
 const CAMERA = {
   zoomDefault: 1.35,  // 初始显示局部：1.0=原样，>1 放大（调低）
   zoomDuringAction: 1.5, // 球在动时可稍微更近一点（调低）
-  zoomMin: 1.0,
+  zoomMin: 0.5,
   zoomMax: 2.2,
   followLerp: 0.20,   // 跟随插值强度（0.05~0.3可调）
   holdMs: 900,        // 新增：相机对焦保持时间（毫秒）
@@ -568,12 +788,91 @@ const CAMERA = {
 
 // 新增：请菩萨设置
 const PRAY = {
-  range: 200,          // 搜索“附近”的最大距离（像素）
-  oncePerTurn: true    // 每回合只允许使用一次
+  range: 200           // 搜索“附近”的最大距离（像素）
 };
 
 // 地图细分倍率（>1 表示把每个格子切成 k×k 个小格）
-const MAP_SUBDIV = 2;
+const MAP_SUBDIV = 1;
+// 新增：关卡文件列表（至少6个条目，包含 demo + 5 关）
+const LEVEL_FILES = [
+  'maps/demo.txt',
+  'maps/level1.txt',
+  'maps/level2.txt',
+  'maps/level3.txt',
+  'maps/level4.txt',
+  'maps/level5.txt'
+];
+
+// 新增：按当前关卡文件名加载 dialogs/{basename}.json
+async function loadDialogConfigForCurrentLevel() {
+  const currentFile = LEVEL_FILES[state.levelIndex] || LEVEL_FILES[0];
+  const basename = (currentFile.split('/').pop() || '').replace(/\.[^/.]+$/, '');
+  const url = `dialogs/${basename}.json`;
+  try {
+    const text = await readTextAsset(url);
+    if (!text) throw new Error('empty');
+    const json = JSON.parse(text);
+    state.dialogConfig = json;
+    try { console.log('[dialog] loaded', url); } catch (_) {}
+    return true;
+  } catch (e) {
+    try { console.warn('[dialog] no config, fallback:', url, e && e.message ? e.message : e); } catch (_) {}
+    state.dialogConfig = null;
+    return false;
+  }
+}
+
+// 新增：神器拾取触发对白
+function tryTriggerDialogArtifactPickup(ball, type) {
+    const cfg = state.dialogConfig && state.dialogConfig.triggers && state.dialogConfig.triggers.artifact_pickup;
+    if (!Array.isArray(cfg) || cfg.length === 0) return;
+
+    for (const t of cfg) {
+        const matchType = !t.when || !t.when.type || t.when.type === type;
+        const matchTeam = !t.when || !t.when.team || t.when.team === ball.team;
+        if (!matchType || !matchTeam) continue;
+
+        const key = `artifact:${type}:${ball.team}`;
+        if (t.first_time && state.dialogFlags.fired.has(key)) continue;
+        state.dialogFlags.fired.add(key);
+
+        // 动态套用触发者头像/姓名
+        const items = applyTriggerActor(t.dialog || [], ball);
+
+        startDialogue(items);
+        break; // 只触发一次
+    }
+}
+
+// 新增：首次进入瓦片/区域触发对白
+function checkEnterTileTriggers(ball, rr, cc) {
+    const arr = state.dialogConfig && state.dialogConfig.triggers && state.dialogConfig.triggers.enter_tile;
+    if (!Array.isArray(arr) || arr.length === 0) return;
+
+    for (const t of arr) {
+        // 坐标匹配：支持单点或矩形
+        const inRect = t.rect && rr >= Math.min(t.rect.r1, t.rect.r2) && rr <= Math.max(t.rect.r1, t.rect.r2) &&
+                       cc >= Math.min(t.rect.c1, t.rect.c2) && cc <= Math.max(t.rect.c1, t.rect.c2);
+        const inPoint = (typeof t.r === 'number' && typeof t.c === 'number') && (rr === t.r && cc === t.c);
+        if (!inRect && !inPoint) continue;
+
+        // 队伍匹配
+        const teamOk =
+            (t.team && t.team === ball.team) ||
+            (!t.team && (t.first_time_any_team ? true : (ball.team === 'player' || ball.team === 'tangseng')));
+        if (!teamOk) continue;
+
+        const key = `enter:${rr},${cc}:${t.team || 'any'}`;
+        if ((t.first_time || t.first_time_any_team) && state.dialogFlags.tileEntered.has(key)) continue;
+        state.dialogFlags.tileEntered.add(key);
+
+        // 动态套用触发者头像/姓名
+        const items = applyTriggerActor(t.dialog || [], ball);
+
+        startDialogue(items);
+        break; // 只触发一次
+    }
+}
 
 // 目标区域（把唐僧送到这里即胜利）
 const GOAL = {
@@ -607,9 +906,35 @@ const TERRAIN = {
 
 // 地图解析：返回网格与出生点
 function parseLevelFromText(text) {
-  const lines = text.trim().split(/\r?\n/).filter(l => l.trim().length > 0);
+  // 新增：解析头部元数据（例如 "# turnsToFailure=10" 或 "// turnsToFailure=10"）
+  const rawLines = String(text || '').split(/\r?\n/);
+  const meta = {}; // 关卡元数据（可选）：例如 { turnsToFailure: 12 }
+  const lines = [];
+  for (const raw of rawLines) {
+    const line = (raw || '').trim();
+    if (!line) continue;
+    const m = line.match(/^(?:#|\/\/ )?\/?(?:#|\/\/)?\s*([A-Za-z_]\w*)\s*=\s*(.+)$/);
+    if (m) {
+      const key = m[1];
+      const val = m[2].trim();
+      if (key === 'turnsToFailure') {
+        const v = parseInt(val, 10);
+        if (!Number.isNaN(v)) meta.turnsToFailure = v;
+      } else if (key === 'tutorial') {
+        // 支持 tutorial 元数据：true/false 或 1/0
+        meta.tutorial = (val === '1' || /^(true|yes|on)$/i.test(val));
+      }
+      continue; // 注释元数据行不进入关卡网格
+    }
+    // 新增：忽略普通注释行（以 # 或 // 开头但不是元数据）
+    if (/^(#|\/\/)/.test(line)) continue;
+
+    // 常规关卡行
+    lines.push(line);
+  }
+
   const rows = lines.length;
-  const cols = Math.max(...lines.map(l => l.length));
+  const cols = Math.max(0, ...lines.map(l => l.length));
   const grid = [];
   const spawns = { players: [], enemies: [], tang: null, wells: [], goalCells: [] };
   for (let r = 0; r < rows; r++) {
@@ -630,13 +955,14 @@ function parseLevelFromText(text) {
     }
     grid.push(row);
   }
-  return { grid, rows, cols, spawns };
+  return { grid, rows, cols, spawns, meta };
 }
 
 // 细分关卡网格：把每个瓦片放大为 k×k，并将出生点/目标等同步放大
 function upscaleLevel(level, k) {
   if (!k || k <= 1) return level;
   const { grid, rows, cols, spawns } = level;
+  const meta = (level && level.meta) ? { ...level.meta } : {};
   const newRows = rows * k;
   const newCols = cols * k;
   const newGrid = Array.from({ length: newRows }, () => Array(newCols).fill('.'));
@@ -673,13 +999,13 @@ function upscaleLevel(level, k) {
     }
   }
 
-  return { grid: newGrid, rows: newRows, cols: newCols, spawns: newSpawns };
+  return { grid: newGrid, rows: newRows, cols: newCols, spawns: newSpawns, meta: level.meta || {} };
 }
 
 // 将瓦片坐标转换为像素中心点
 function tileCenter(rc) {
-  const x = ARENA.x + (rc.c + 0.5) * state.tileW;
-  const y = ARENA.y + (rc.r + 0.5) * state.tileH;
+  const x = state.mapX + (rc.c + 0.5) * state.tileW;
+  const y = state.mapY + (rc.r + 0.5) * state.tileH;
   return { x, y };
 }
 
@@ -734,8 +1060,8 @@ function generateRandomHealWells(n = 2) {
 // 查询某个像素位置对应的地形字符
 function terrainCodeAt(x, y) {
   if (!state.terrainGrid) return '.';
-  const c = Math.floor((x - ARENA.x) / state.tileW);
-  const r = Math.floor((y - ARENA.y) / state.tileH);
+  const c = Math.floor((x - state.mapX) / state.tileW);
+  const r = Math.floor((y - state.mapY) / state.tileH);
   if (r < 0 || c < 0 || r >= state.rows || c >= state.cols) return '.';
   return state.terrainGrid[r][c];
 }
@@ -743,7 +1069,7 @@ function terrainCodeAt(x, y) {
 // 根据球与地形返回有效摩擦（乘子越接近1越滑）
 function terrainFrictionFor(ball, x, y) {
   const ch = terrainCodeAt(x, y);
-  const base = (TERRAIN[ch]?.friction) ?? PHYS.friction;
+  const base = ((TERRAIN[ch] && TERRAIN[ch].friction != null) ? TERRAIN[ch].friction : PHYS.friction);
 
   // 妖洞：我方高摩擦（更粘），敌方不受影响（用全局默认摩擦）
   if (ch === 'y') {
@@ -755,59 +1081,67 @@ function terrainFrictionFor(ball, x, y) {
   }
 
   // 角色特性：八戒水路、悟空山地更滑
-  if (ball.name?.includes('八戒') && (ch === 's' || ch === 'd')) {
+  if (ball && ball.name && ball.name.indexOf('八戒') >= 0 && (ch === 's' || ch === 'd')) {
     return Math.max(base, 0.996);
   }
-  if (ball.name?.includes('悟空') && ch === 'm') {
+  if (ball && ball.name && ball.name.indexOf('悟空') >= 0 && ch === 'm') {
     return Math.max(base, 0.996);
   }
   return base;
 }
 
-// 尝试从 URL 加载文本地图；失败则不抛错
+// 尝试从 URL 加载文本地图；失败则不抛错（支持微信小游戏/浏览器）
 async function loadLevelFromUrl(url) {
   try {
-    const isHttp = (typeof window !== 'undefined'
-      && window.location
-      && /^https?:/.test(window.location.protocol));
-    if (!isHttp) {
-      // 非 http/https（例如 file://）下，直接跳过外部地图加载
+    // 统一读取文本（兼容微信小游戏与浏览器）
+    const raw = await readTextAsset(url);
+    if (!raw) {
+      console.warn('[map] readTextAsset failed for', url);
       return false;
     }
-    if (typeof window !== 'undefined' && window.fetch) {
-      const res = await fetch(url, { cache: 'no-cache' });
-      if (!res.ok) throw new Error('http ' + res.status);
-      const txt = await res.text();
-      let lvl = parseLevelFromText(txt);
-      // 新增：按 MAP_SUBDIV 细分地图
-      lvl = upscaleLevel(lvl, MAP_SUBDIV);
-      state.terrainGrid = lvl.grid;
-      state.rows = lvl.rows;
-      state.cols = lvl.cols;
-      state.tileW = (ARENA.w) / state.cols;
-      state.tileH = (ARENA.h) / state.rows;
-      state.spawns = lvl.spawns;
-      return true;
-    }
+    // 去除 UTF-8 BOM，统一换行
+    const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+
+    // 解析与细分
+    let lvl = parseLevelFromText(text);
+    lvl = upscaleLevel(lvl, MAP_SUBDIV);
+
+    // 写入地图与尺寸
+    state.terrainGrid = lvl.grid;
+    state.rows = lvl.rows;
+    state.cols = lvl.cols;
+
+    const minTile = DEFAULT_BALL_R * 2 + 4;
+    const tileSize = Math.max(
+      minTile,
+      Math.floor(Math.min(ARENA.w / state.cols, ARENA.h / state.rows))
+    );
+    state.tileW = tileSize;
+    state.tileH = tileSize;
+
+    const mapW = state.tileW * state.cols;
+    const mapH = state.tileH * state.rows;
+    state.mapX = ARENA.x;
+    state.mapY = (mapH <= ARENA.h)
+      ? ARENA.y + Math.floor((ARENA.h - mapH) / 2)
+      : ARENA.y;
+
+    state.spawns = lvl.spawns;
+    state.turnsToFailure = (lvl.meta && typeof lvl.meta.turnsToFailure === 'number')
+      ? lvl.meta.turnsToFailure
+      : (state.turnsToFailure ?? null);
+
+    // 记录关卡名与文件
+    state.levelFile = url;
+    state.lastLoadedMeta = lvl.meta || {};
+    return true;
   } catch (e) {
-    console.warn('[map] load failed:', e);
+    console.error('loadLevelFromUrl 失败：', e);
+    return false;
   }
-  return false;
 }
 
-// 内置演示地图（当外部文件不可用时使用）
-const DEMO_MAP = `
-....yy..........
-.1..gyff....m..E
-.....gyf..mmmmm.
-..g..gyf..m..H..
-..g....f..m.....
-..s..2..f.m..E..
-..s....d..m..H..
-..s..3..d.m.....
-..s..y...d..T.GG
-................
-`;
+
 // 补血井（多个，靠近妖怪阵营，仅容纳一颗珠子）
 const HEAL_WELLS = [
   { x: ARENA.x + ARENA.w - 160, y: ARENA.y + 140, r: 22 },
@@ -853,11 +1187,11 @@ class Ball {
     this.retaliate = !!opts.retaliate; // 敌方是否反击
     this.color = opts.color || '#aaa';
     this.avatarSrc = opts.avatarSrc || null;
-    this.r = opts.r || 16;
+    this.r = opts.r || DEFAULT_BALL_R;
     this.m = opts.m || this.r * this.r * 0.02;
 
-    this.maxHp = opts.maxHp ?? 100;
-    this.hp = opts.hp ?? this.maxHp;
+    this.maxHp = (opts.maxHp != null ? opts.maxHp : 100);
+    this.hp = (opts.hp != null ? opts.hp : this.maxHp);
 
     this.x = opts.x; this.y = opts.y;
     this.vx = 0; this.vy = 0;
@@ -869,6 +1203,8 @@ class Ball {
     this.artifactType = null;       // ARTIFACTS.types.IMMUNITY | ARTIFACTS.types.LIGHTNING | null
     this.artifactActive = false;    // 是否激活
     this.artifactHits = 0;          // 被攻击计数（达到阈值后释放）
+    // 新增：记录上次所在瓦片（行、列），用于“首次进入某瓦片/区域”触发
+    this.lastTileRC = null;
   }
   isMoving() {
     return Math.hypot(this.vx, this.vy) > PHYS.stopSpeed;
@@ -907,6 +1243,13 @@ const state = {
   currentTurn: 'player', // 'player' | 'ai' | 'end'
   turnCount: 0,          // 新增：累计回合数（每次开始 player 或 ai 回合 +1）
   clears: 0,             // 新增：已通关次数（胜利后 +1，用于提升难度）
+  // 新增：基于地图的回合失败限制与“玩家回合计数”
+  turnsToFailure: null,  // 来自地图元数据；null 表示不启用
+  playerTurnCount: 0,    // 仅在玩家回合开始时 +1
+  // 短时提示：玩家回合开始时显示“剩余回合数”
+  turnsWarningText: null,
+  turnsWarningUntil: 0,
+  turnsWarningDurationMs: 2000,
   // 新增：机关状态追踪
   mechanisms: {
     gates: new Map(),     // 机关门状态 Map<位置key, {open: boolean}>
@@ -920,10 +1263,10 @@ const state = {
   lastTime: now(),
   inAction: false, // 有球在动时，为 true
   pairHitAt: new Map(), // 碰撞冷却
-  buttonEnd: { x: ARENA.x + ARENA.w - 120, y: ARENA.y + 20, w: 100, h: 40 },
+  buttonEnd: { x: ARENA.x + ARENA.w - 120, y: ARENA.y + ARENA.h - 60, w: 100, h: 40 },
   // 新增：“请菩萨”按钮与回合内使用标志
-  buttonPray: { x: ARENA.x + ARENA.w - 240, y: ARENA.y + 20, w: 100, h: 40 },
-  prayUsedGame: false,
+  buttonPray: { x: ARENA.x + ARENA.w - 240, y: ARENA.y + ARENA.h - 60, w: 100, h: 40 },
+  // prayUsedTurn: false, // 取消该标记
   msg: '',
   waitAIShot: false,
   tangLocked: true, // 新增：唐僧初始被关着
@@ -933,6 +1276,8 @@ const state = {
   cols: 0,
   tileW: 32,
   tileH: 32,
+  mapX: ARENA.x,
+  mapY: ARENA.y,
   healWells: [],
   spawns: null,
   dialog: {           // 对话插件状态
@@ -942,6 +1287,12 @@ const state = {
     imgCache: new Map(),
     onComplete: null, // 对话完成回调
     choiceRects: null // 当前对白项的选项按钮区域，用于命中检测
+  },
+  // 新增：每关对话配置与触发标记
+  dialogConfig: null, // 当前关的对话配置（来自 dialogs/{basename}.json）
+  dialogFlags: {
+    fired: new Set(),       // 触发器已触发标记（如 artifact_pickup 的“首次”）
+    tileEntered: new Set()  // 瓦片进入已触发标记（enter_tile 的“首次”）
   },
   camera: {
     // 相机初始居中于场地，缩放为默认值（加夹取）
@@ -954,6 +1305,8 @@ const state = {
   // 新增：临时特效容器
   effects: [],
 
+  lightningAppliedAtGameStart: false,
+
   // 新增：关卡信息与覆盖层（初始值）
   levelInfo: {
     name: '黄凤岭',
@@ -962,7 +1315,19 @@ const state = {
   overlay: {
     levelIntro: true,  // 进入第一关时显示开始页
     levelClear: false  // 通关后显示通关页
-  }
+  },
+  // 新增：关卡进度
+  levelIndex: 0,          // 当前关卡索引（对应 LEVEL_FILES）
+  levelFile: null,        // 当前关卡文件路径
+  lastLoadedMeta: null,   // 最近一次解析到的地图元数据
+
+  // 教程模式（四步：0按下拖拽 -> 1松手发射 -> 2击飞小妖 -> 3送唐僧到出口）
+  tutorialMode: false,
+  tutorialStep: 0,
+  tutorialHintText: null,
+  _tutorialDragDown: false,   // 是否按下并开始拖拽
+  _tutorialReleased: false,   // 是否松手发射
+  _tutorialEnemyHit: false    // 是否命中过小妖（造成伤害）
 };
 
 // 初始化布局
@@ -974,27 +1339,40 @@ function resetGame() {
   state.tangLocked = true;
   state.waitAIShot = false;
   state.effects = [];
-  state.prayUsedGame = false; // 新增：每局开始时重置“请菩萨”使用次数
+  // state.prayUsedTurn = false; // 取消该标记：每局不再重置
+  state.playerTurnCount = 0; // 新增：每局开始时重置玩家回合计数
+  state.lightningAppliedAtGameStart = false; // 新增：重置闪电AOE首回合触发标志
 
   // 新增：重置机关状态
   state.mechanisms.gates.clear();
   state.mechanisms.switches.clear();
   state.mechanisms.rotateDoors.clear();
 
-  // 如果没有地图，尝试加载内置 DEMO_MAP
+  // 新增：教程状态初始化（默认关闭）
+  state.tutorialMode = false;
+  state.tutorialStep = 0;
+  state.tutorialHintText = null;
+  state._tutorialDragDown = false;
+  state._tutorialReleased = false;
+  state._tutorialEnemyHit = false;
+
+  // 若未加载地图，不使用内置 DEMO_MAP；保持空地形并使用默认配置
   if (!state.terrainGrid) {
-    const lvl = parseLevelFromText(DEMO_MAP);
-    state.terrainGrid = lvl.grid;
-    state.rows = lvl.rows;
-    state.cols = lvl.cols;
-    state.tileW = (ARENA.w) / state.cols;
-    state.tileH = (ARENA.h) / state.rows;
-    state.spawns = lvl.spawns;
+    console.warn('[map] no terrainGrid loaded; skipping built-in demo map');
+    state.rows = 0;
+    state.cols = 0;
+    state.tileW = state.tileW || 32;
+    state.tileH = state.tileH || 32;
+    state.mapX = ARENA.x;
+    state.mapY = ARENA.y;
+    state.spawns = { players: [], enemies: [], tang: null, wells: [], goalCells: [] };
+    state.turnsToFailure = (state.turnsToFailure != null ? state.turnsToFailure : null);
+    // 教程模式保持默认关闭；若外部关卡提供元数据将由加载流程设置
   }
 
   // 基于地图中的 G 单元格计算“出口”矩形（若无 G，保持默认 GOAL）
   state.goalRect = null;
-  if (state.spawns?.goalCells?.length) {
+  if (state.spawns && state.spawns.goalCells && state.spawns.goalCells.length) {
     let minR = Infinity, minC = Infinity, maxR = -1, maxC = -1;
     for (const rc of state.spawns.goalCells) {
       if (rc.r < minR) minR = rc.r;
@@ -1002,8 +1380,9 @@ function resetGame() {
       if (rc.r > maxR) maxR = rc.r;
       if (rc.c > maxC) maxC = rc.c;
     }
-    const x0 = ARENA.x + minC * state.tileW;
-    const y0 = ARENA.y + minR * state.tileH;
+    // 修正：目标矩形应以 mapX/mapY 为基准，而不是 ARENA.x/y
+    const x0 = state.mapX + minC * state.tileW;
+    const y0 = state.mapY + minR * state.tileH;
     const w = (maxC - minC + 1) * state.tileW;
     const h = (maxR - minR + 1) * state.tileH;
 
@@ -1021,18 +1400,21 @@ function resetGame() {
   const P0 = { x: ARENA.x + 80, y: ARENA.y + ARENA.h - 140 };
   const spacing = 46;
   const playerData = [
-    { name: '悟空', color: COLORS.player[0], r: 18, maxHp: 100, avatarSrc: 'images/icons/icon-test.svg' },
-    { name: '八戒', color: COLORS.player[1], r: 20, maxHp: 120, avatarSrc: 'images/icons/-boar-.svg' },
-    { name: '沙僧', color: COLORS.player[2], r: 18, maxHp: 110, avatarSrc: 'images/icons/bald-man-face-with-beard-and-sunglasses.svg' }
+    { name: '悟空', color: COLORS.player[0], r: 18, maxHp: 100, avatarSrc: 'images/icons/icon-test.png' },
+    { name: '八戒', color: COLORS.player[1], r: 20, maxHp: 120, avatarSrc: 'images/icons/boar.png' },
+    { name: '沙僧', color: COLORS.player[2], r: 18, maxHp: 110, avatarSrc: 'images/icons/bald-man-face-with-beard-and-sunglasses.png' }
   ];
   playerData.forEach((pd, i) => {
     let pos;
-    if (state.spawns?.players?.[i]) {
+    if (state.spawns && state.spawns.players && state.spawns.players[i]) {
       const c = tileCenter(state.spawns.players[i]);
       pos = { x: c.x, y: c.y };
     } else {
       pos = { x: P0.x + i * spacing, y: P0.y + (i % 2) * spacing * 0.6 };
     }
+    // 新增：对初始位置做一次“安全点校正”，避免嵌入墙体
+    pos = spawnSafePosition(pos.x, pos.y, pd.r);
+
     state.balls.push(new Ball({
       ...pd,
       team: 'player',
@@ -1043,7 +1425,10 @@ function resetGame() {
 
   // 唐僧：T 或默认右上
   let tsPos = { x: ARENA.x + ARENA.w - 140, y: ARENA.y + 100 };
-  if (state.spawns?.tang) tsPos = tileCenter(state.spawns.tang);
+  if (state.spawns && state.spawns.tang) tsPos = tileCenter(state.spawns.tang);
+  // 新增：唐僧也做一次安全校正
+  tsPos = spawnSafePosition(tsPos.x, tsPos.y, 16);
+
   const ts = new Ball({
     name: '唐僧',
     team: 'tangseng',
@@ -1051,17 +1436,27 @@ function resetGame() {
     color: COLORS.tangseng,
     r: 16, maxHp: 120,
     x: tsPos.x, y: tsPos.y,
-    avatarSrc: 'images/icons/gufeng_guzhuang_tangseng.svg'
+    avatarSrc: 'images/icons/gufeng_guzhuang_tangseng.png'
   });
   state.balls.push(ts);
 
   // 设定治疗井（使用预设列表）
-  state.healWells = HEAL_WELLS.map(x => ({ ...x }));
+  // 修正：泉水位置做一次“安全点校正”，避免生成在墙体(w)内
+  state.healWells = HEAL_WELLS.map(w => {
+    const safe = spawnSafePosition(w.x, w.y, w.r);
+    return { x: safe.x, y: safe.y, r: w.r };
+  });
 
   // 新增：初始化神器（免疫、闪电）在安全位置
   state.artifacts = [];
-  state.artifacts.push(new Artifact(ARTIFACTS.types.IMMUNITY, ARENA.x + 140, ARENA.y + 140));
-  state.artifacts.push(new Artifact(ARTIFACTS.types.LIGHTNING, ARENA.x + ARENA.w - 220, ARENA.y + ARENA.h - 140));
+  {
+    const p1 = spawnSafePosition(ARENA.x + 140, ARENA.y + 140, ARTIFACTS.radius);
+    state.artifacts.push(new Artifact(ARTIFACTS.types.IMMUNITY, p1.x, p1.y));
+  }
+  {
+    const p2 = spawnSafePosition(ARENA.x + ARENA.w - 220, ARENA.y + ARENA.h - 140, ARTIFACTS.radius);
+    state.artifacts.push(new Artifact(ARTIFACTS.types.LIGHTNING, p2.x, p2.y));
+  }
 
   // 敌人数量：一般为我方的 1.5~3 倍；若地图 E 点更多，则至少等于地图数量
   const playerCount = state.balls.filter(b => b.team === 'player').length;
@@ -1070,20 +1465,20 @@ function resetGame() {
   const clears = state.clears || 0;
   let minF = RULES.enemyCountFactorMin + clears * RULES.enemyCountFactorMinPerClear;
   let maxF = RULES.enemyCountFactorMax + clears * RULES.enemyCountFactorMaxPerClear;
-  const capF = (RULES.enemyCountFactorMaxCap ?? Infinity);
+  const capF = (RULES.enemyCountFactorMaxCap != null ? RULES.enemyCountFactorMaxCap : Infinity);
   minF = Math.min(minF, capF);
   maxF = Math.min(maxF, capF);
   if (maxF <= minF) maxF = minF + 0.1; // 保证范围有效
   
   const factor = minF + Math.random() * (maxF - minF);
   let desiredCount = Math.round(playerCount * factor);
-  const mapEnemySpawns = state.spawns?.enemies || [];
+  const mapEnemySpawns = (state.spawns && state.spawns.enemies) ? state.spawns.enemies : [];
   if (mapEnemySpawns.length > desiredCount) desiredCount = mapEnemySpawns.length;
 
   // 敌人出生点生成：优先妖洞(y)内采样，其次地图E点，最后右半场兜底
   const enemySpawnPositions = [];
-  const minSpacing = RULES.enemySpawnMinSpacing ?? 34;
-  const attemptsMax = RULES.enemyCaveSpawnAttempts ?? 400;
+  const minSpacing = (RULES.enemySpawnMinSpacing != null ? RULES.enemySpawnMinSpacing : 34);
+  const attemptsMax = (RULES.enemyCaveSpawnAttempts != null ? RULES.enemyCaveSpawnAttempts : 400);
 
   // 收集妖洞(y)单元格
   const yCells = [];
@@ -1101,8 +1496,9 @@ function resetGame() {
     while (enemySpawnPositions.length < desiredCount && attempts < attemptsMax) {
       attempts++;
       const cell = yCells[Math.floor(Math.random() * yCells.length)];
-      const x0 = ARENA.x + cell.c * state.tileW;
-      const y0 = ARENA.y + cell.r * state.tileH;
+      // 修正：基于 mapX/mapY 计算像素基准
+      const x0 = state.mapX + cell.c * state.tileW;
+      const y0 = state.mapY + cell.r * state.tileH;
       // 在该瓦片内随机一个点
       const pos = {
         x: x0 + Math.random() * state.tileW,
@@ -1143,7 +1539,7 @@ function resetGame() {
   }
 
   // 生成敌人（反击比例随 clears 增长），并绑定“妖洞归属区域”
-  const retaliateRatioCap = RULES.enemyRetaliateRatioCap ?? 0.95;
+  const retaliateRatioCap = (RULES.enemyRetaliateRatioCap != null ? RULES.enemyRetaliateRatioCap : 0.95);
   const retaliateRatio = Math.min(
     RULES.enemyRetaliateRatio + clears * RULES.enemyRetaliateRatioPerClear,
     retaliateRatioCap
@@ -1151,13 +1547,15 @@ function resetGame() {
 
   // 预扫描：E 的像素中心以及“归属巡逻半径”
   const caveCentersFromE = (state.spawns?.enemies || []).map(rc => tileCenter(rc));
-  const patrolRadiusPx = (RULES.enemyCavePatrolRadiusTiles ?? RULES.enemyCaveRadiusTiles) * state.tileW;
+  const patrolTiles = (RULES.enemyCavePatrolRadiusTiles != null ? RULES.enemyCavePatrolRadiusTiles : RULES.enemyCaveRadiusTiles);
+  const patrolRadiusPx = patrolTiles * state.tileW;
   const nearestCenter = (centers, pos) => {
     if (!centers || centers.length === 0) return null;
     let best = null, bd = Infinity;
     for (const c of centers) {
-      const cx = c.x ?? (ARENA.x + (c.c + 0.5) * state.tileW);
-      const cy = c.y ?? (ARENA.y + (c.r + 0.5) * state.tileH);
+      // 修正：fallback 也要用 mapX/mapY
+      const cx = c.x ?? (state.mapX + (c.c + 0.5) * state.tileW);
+      const cy = c.y ?? (state.mapY + (c.r + 0.5) * state.tileH);
       const d = Math.hypot(cx - pos.x, cy - pos.y);
       if (d < bd) { bd = d; best = { x: cx, y: cy }; }
     }
@@ -1165,7 +1563,10 @@ function resetGame() {
   };
 
   for (let i = 0; i < desiredCount; i++) {
-    const pos = enemySpawnPositions[i];
+    // 敌人位置也做一次“安全点校正”，避免嵌墙
+    const raw = enemySpawnPositions[i];
+    const safe = spawnSafePosition(raw.x, raw.y, 18);
+    const pos = { x: safe.x, y: safe.y };
 
     // 计算该敌人的“归属妖洞”中心：优先最近的 y 地形，其次最近的 E，最后无
     const yCenters = yCells.map(rc => tileCenter(rc));
@@ -1184,8 +1585,18 @@ function resetGame() {
       x: pos.x,
       y: pos.y,
       caveHome, // 绑定妖洞归属区域
-      avatarSrc: retaliate ? 'images/icons/a-1f479.svg' : 'images/icons/mohangkuMOOOK-emo.svg'
+      avatarSrc: retaliate ? 'images/icons/a-1f479.png' : 'images/icons/mohangkuMOOOK-emo.png'
     }));
+  }
+
+  // 在创建完玩家/敌人球体后，规范化头像路径（修复含 % 编码的文件名）
+  for (const b of state.balls) {
+    if (b && b.avatarSrc) b.avatarSrc = toPngIfIcon(safeAssetPath(b.avatarSrc));
+  }
+  // 兜底：再做一次 icons/*.svg -> .png 转换，避免遗漏
+  for (const b of state.balls) {
+    if (!b) continue;
+    if (b.avatarSrc) b.avatarSrc = toPngIfIcon(b.avatarSrc);
   }
 
   // 预加载所有头像（异步，首帧未加载会回退到文字）
@@ -1208,8 +1619,22 @@ function inCircle(x, y, c) {
 
 // 物理：边界反弹
 function wallBounce(b) {
-  const l = ARENA.x + b.r, r = ARENA.x + ARENA.w - b.r;
-  const t = ARENA.y + b.r, d = ARENA.y + ARENA.h - b.r;
+  // 使用地图边界（若已加载），否则回退到 ARENA 边界
+  const getMapBounds = () => {
+    const hasMap = state && state.rows > 0 && state.cols > 0 && state.tileW && state.tileH;
+    if (hasMap) {
+      const l = state.mapX;
+      const t = state.mapY;
+      const r = l + state.tileW * state.cols;
+      const d = t + state.tileH * state.rows;
+      return { l, r, t, d };
+    }
+    return { l: ARENA.x, r: ARENA.x + ARENA.w, t: ARENA.y, d: ARENA.y + ARENA.h };
+  };
+
+  const R = getMapBounds();
+  const l = R.l + b.r, r = R.r - b.r;
+  const t = R.t + b.r, d = R.d - b.r;
 
   if (b.x < l) { b.x = l; b.vx = -b.vx * PHYS.wallBounce; }
   else if (b.x > r) { b.x = r; b.vx = -b.vx * PHYS.wallBounce; }
@@ -1222,11 +1647,34 @@ function wallBounce(b) {
 function collideBallWithSolidTiles(b) {
   if (!state.terrainGrid) return;
 
+  // 先做基于“地图边界”的弹回，确保小球不出界
+  const mx = state.mapX;
+  const my = state.mapY;
+  const mw = state.tileW * state.cols;
+  const mh = state.tileH * state.rows;
+
+  // 地图矩形边界反弹
+  if (b.x - b.r < mx) {
+    b.x = mx + b.r;
+    b.vx = -b.vx * PHYS.wallBounce;
+  } else if (b.x + b.r > mx + mw) {
+    b.x = mx + mw - b.r;
+    b.vx = -b.vx * PHYS.wallBounce;
+  }
+  if (b.y - b.r < my) {
+    b.y = my + b.r;
+    b.vy = -b.vy * PHYS.wallBounce;
+  } else if (b.y + b.r > my + mh) {
+    b.y = my + mh - b.r;
+    b.vy = -b.vy * PHYS.wallBounce;
+  }
+
   const r = b.r;
-  const minCol = Math.max(0, Math.floor((b.x - r - ARENA.x) / state.tileW));
-  const maxCol = Math.min(state.cols - 1, Math.floor((b.x + r - ARENA.x) / state.tileW));
-  const minRow = Math.max(0, Math.floor((b.y - r - ARENA.y) / state.tileH));
-  const maxRow = Math.min(state.rows - 1, Math.floor((b.y + r - ARENA.y) / state.tileH));
+  // 修正：用 mapX/mapY 计算可能重叠的瓦片范围
+  const minCol = Math.max(0, Math.floor((b.x - r - state.mapX) / state.tileW));
+  const maxCol = Math.min(state.cols - 1, Math.floor((b.x + r - state.mapX) / state.tileW));
+  const minRow = Math.max(0, Math.floor((b.y - r - state.mapY) / state.tileH));
+  const maxRow = Math.min(state.rows - 1, Math.floor((b.y + r - state.mapY) / state.tileH));
 
   // 对可能重叠的固体瓦片（墙/关闭的机关门/关闭的转盘门）逐一分离（可多次小步修正，降低穿透）
   for (let pass = 0; pass < 2; pass++) {
@@ -1250,8 +1698,9 @@ function collideBallWithSolidTiles(b) {
         }
         if (!solid) continue;
 
-        const rx = ARENA.x + cc * state.tileW;
-        const ry = ARENA.y + rr * state.tileH;
+        // 修正：瓦片矩形的像素坐标改为基于 mapX/mapY
+        const rx = state.mapX + cc * state.tileW;
+        const ry = state.mapY + rr * state.tileH;
         const rw = state.tileW;
         const rh = state.tileH;
 
@@ -1282,11 +1731,12 @@ function collideBallWithSolidTiles(b) {
           b.x += nxn * push;
           b.y += nyn * push;
 
-          // 去除法线方向上的速度分量（不反弹，避免颤动）
+          // 反弹：沿法线分量按恢复系数反射
           const vn = b.vx * nxn + b.vy * nyn;
           if (vn < 0) {
-            b.vx -= vn * nxn;
-            b.vy -= vn * nyn;
+            const e = PHYS.wallBounce;
+            b.vx -= (1 + e) * vn * nxn;
+            b.vy -= (1 + e) * vn * nyn;
           }
           corrected = true;
         } else {
@@ -1299,10 +1749,12 @@ function collideBallWithSolidTiles(b) {
           b.x += nxn * push;
           b.y += nyn * push;
 
+          // 反弹：沿法线分量按恢复系数反射
           const vn = b.vx * nxn + b.vy * nyn;
           if (vn < 0) {
-            b.vx -= vn * nxn;
-            b.vy -= vn * nyn;
+            const e = PHYS.wallBounce;
+            b.vx -= (1 + e) * vn * nxn;
+            b.vy -= (1 + e) * vn * nyn;
           }
           corrected = true;
         }
@@ -1310,6 +1762,64 @@ function collideBallWithSolidTiles(b) {
     }
     if (!corrected) break;
   }
+}
+
+// 新增：判断固体格（墙/未开门/未开转盘）
+function isSolidTile(rr, cc) {
+  if (!state.terrainGrid) return false;
+  if (rr < 0 || rr >= state.rows || cc < 0 || cc >= state.cols) return true;
+  const ch = state.terrainGrid[rr][cc];
+  if (ch === 'w') return true;
+  if (ch === 'O') {
+    const key = `${rr},${cc}`;
+    const g = (state.mechanisms && state.mechanisms.gates) ? state.mechanisms.gates.get(key) : null;
+    return !(g && g.open);
+  }
+  if (ch === 'R') {
+    const key = `${rr},${cc}`;
+    const d = (state.mechanisms && state.mechanisms.rotateDoors) ? state.mechanisms.rotateDoors.get(key) : null;
+    return !(d && d.open);
+  }
+  return false;
+}
+
+// 新增：像素点是否位于固体格
+function isSolidAtPixel(x, y) {
+  const cc = Math.floor((x - state.mapX) / state.tileW);
+  const rr = Math.floor((y - state.mapY) / state.tileH);
+  return isSolidTile(rr, cc);
+}
+
+// 新增：将给定半径的球的出生点“吸附”到安全位置
+function spawnSafePosition(x, y, r) {
+  // 1) 先用瓦片分离函数多迭代几次，把可能的轻微穿透推出去
+  const temp = { x, y, r, vx: 0, vy: 0 };
+  for (let i = 0; i < 6; i++) {
+    const bx = temp.x, by = temp.y;
+    collideBallWithSolidTiles(temp);
+    if (Math.hypot(temp.x - bx, temp.y - by) < 0.5) break;
+  }
+  if (!isSolidAtPixel(temp.x, temp.y)) return { x: temp.x, y: temp.y };
+
+  // 2) 若仍在固体里，按格子做“曼哈顿螺旋”搜索最近的非固体格中心
+  // 修正：出生点螺旋搜索的起始格坐标计算改为基于 mapX/mapY
+  const startC = Math.floor((temp.x - state.mapX) / state.tileW);
+  const startR = Math.floor((temp.y - state.mapY) / state.tileH);
+  const maxD = 8; // 最远搜索格半径（可调）
+  for (let d = 1; d <= maxD; d++) {
+    for (let rr = startR - d; rr <= startR + d; rr++) {
+      for (let cc = startC - d; cc <= startC + d; cc++) {
+        // 只考察“环”边界，减少重复
+        if (rr !== startR - d && rr !== startR + d && cc !== startC - d && cc !== startC + d) continue;
+        if (!isSolidTile(rr, cc)) {
+          const c = tileCenter({ r: rr, c: cc });
+          return { x: c.x, y: c.y };
+        }
+      }
+    }
+  }
+  // 3) 仍未找到时，回退到场地中心
+  return { x: ARENA.x + ARENA.w / 2, y: ARENA.y + ARENA.h / 2 };
 }
 
 // 物理：圆圆碰撞 + 分离 + 速度更新（近似弹性）
@@ -1378,30 +1888,7 @@ function applyHitDamage(a, b, relSpeed, col) {
   if (t - last < PHYS.pairHitCooldownMs) return;
   state.pairHitAt.set(key, t);
 
-  // 工具函数：释放神器（掉落并弹射）
-  function releaseArtifactFrom(defender, fromAttacker) {
-    const ttype = defender.artifactType;
-    if (!ttype) return;
-    defender.artifactActive = false;
-    defender.artifactType = null;
-    defender.artifactHits = 0;
-    const drop = new Artifact(ttype, defender.x, defender.y);
-    // 弹射方向：从攻击者指向防守者（若无攻击者或 col，可用位置差向量）
-    let nx = 0, ny = -1; // 兜底一个方向
-    if (col && typeof col.nx === 'number' && typeof col.ny === 'number') {
-      nx = col.nx; ny = col.ny;
-    } else if (fromAttacker) {
-      const dx = defender.x - fromAttacker.x;
-      const dy = defender.y - fromAttacker.y;
-      const len = Math.hypot(dx, dy) || 1;
-      nx = dx / len; ny = dy / len;
-    }
-    drop.vx = nx * ARTIFACTS.releaseSpeed;
-    drop.vy = ny * ARTIFACTS.releaseSpeed;
-    state.artifacts.push(drop);
-  }
-
-  // 依据“当前回合”决定主伤害方向
+  // 依据“当前回合”决定主伤害方向（修复：避免我方在非反击的情况下被秒）
   const isAllied = (x) => (x.team === 'player' || x.team === 'tangseng');
   const isEnemy = (x) => x.team === 'enemy';
 
@@ -1416,6 +1903,7 @@ function applyHitDamage(a, b, relSpeed, col) {
       ? (isEnemy(a) ? a : (isEnemy(b) ? b : null))
       : (isAllied(a) ? a : (isAllied(b) ? b : null)));
 
+    // 如果这次碰撞不是敌对双方直接交战（例如友军互撞），直接返回
     if (!attacker || !defender) return;
 
     // 单次对唐僧伤害上限（锁定时更低）
@@ -1425,29 +1913,31 @@ function applyHitDamage(a, b, relSpeed, col) {
       dmgEff = Math.min(dmgEff, cap);
     }
 
-    // 新增：神器处理（只在“防守方”承伤时触发）
+    // 新增：神器处理（仅当“防守方”持有神器时生效；不再触发掉落）
     let skipDefenderDamage = false;
-
     if (defender.artifactActive && defender.artifactType) {
-      // 计数（被攻击次数）
       defender.artifactHits = (defender.artifactHits || 0) + 1;
 
+      // 免疫神器：免疫本次伤害并按倍数反弹给攻击者
       if (defender.artifactType === ARTIFACTS.types.IMMUNITY) {
-        // 免疫伤害与反弹
         skipDefenderDamage = true;
         const reflect = Math.round(dmgEff * ARTIFACTS.reflectDamageMultiplier);
         attacker.damage(Math.max(PHYS.minDamage, reflect));
       }
 
-      // 达到阈值，释放神器（掉落为场景物体）
-      if (defender.artifactHits >= ARTIFACTS.hitThreshold) {
-        releaseArtifactFrom(defender, attacker);
-      }
+      // 注意：不再进行任何“掉落/释放”处理
     }
 
     // 正常承伤（若未被免疫）
     if (!skipDefenderDamage) {
       defender.damage(dmgEff);
+
+      // 教程第2步 -> 第3步：首次命中敌人（造成伤害）视为完成“击飞小妖”
+      if (state.tutorialMode && state.tutorialStep === 2 && defender.team === 'enemy' && !state._tutorialEnemyHit) {
+        state._tutorialEnemyHit = true;
+        state.tutorialStep = 3;
+        state.tutorialHintText = '把唐僧送到出口 G';
+      }
     }
 
     // 敌方有反击时，攻击方再承受一半反伤（保留原有规则）
@@ -1457,7 +1947,7 @@ function applyHitDamage(a, b, relSpeed, col) {
     return;
   }
 
-  // 回退：若处于非“player/ai”状态
+  // 回退：若处于非“player/ai”状态，按原速度大小规则（极少用到）
   const speedA = Math.hypot(a.vx, a.vy);
   const speedB = Math.hypot(b.vx, b.vy);
   const attacker = (speedA >= speedB) ? a : b;
@@ -1469,9 +1959,8 @@ function applyHitDamage(a, b, relSpeed, col) {
     dmgEff = Math.min(dmgEff, cap);
   }
 
-  // 新增：神器处理（回退分支同样适用）
+  // 新增：神器处理（回退分支同样适用；不掉落）
   let skipDefenderDamage = false;
-
   if (defender.artifactActive && defender.artifactType) {
     defender.artifactHits = (defender.artifactHits || 0) + 1;
 
@@ -1480,14 +1969,17 @@ function applyHitDamage(a, b, relSpeed, col) {
       const reflect = Math.round(dmgEff * ARTIFACTS.reflectDamageMultiplier);
       attacker.damage(Math.max(PHYS.minDamage, reflect));
     }
-
-    if (defender.artifactHits >= ARTIFACTS.hitThreshold) {
-      releaseArtifactFrom(defender, attacker);
-    }
   }
 
   if (!skipDefenderDamage) {
     defender.damage(dmgEff);
+
+    // 教程第2步 -> 第3步：首次命中敌人（造成伤害）视为完成“击飞小妖”
+    if (state.tutorialMode && state.tutorialStep === 2 && defender.team === 'enemy' && !state._tutorialEnemyHit) {
+      state._tutorialEnemyHit = true;
+      state.tutorialStep = 3;
+      state.tutorialHintText = '把唐僧送到出口 G';
+    }
   }
   if (defender.team === 'enemy' && defender.retaliate) {
     attacker.damage(Math.floor(dmgEff / 2));
@@ -1504,16 +1996,36 @@ function update(dt) {
     b.x += b.vx * dt * 60;
     b.y += b.vy * dt * 60;
     const f = terrainFrictionFor(b, b.x, b.y);
-    b.vx *= f;
-    b.vy *= f;
+    // 帧率无关的摩擦：按 dt*60 做幂次缩放
+    const fe = Math.pow(f, dt * 60);
+    b.vx *= fe;
+    b.vy *= fe;
 
     // 新增：与“墙(w)”瓦片的阻挡分离
     collideBallWithSolidTiles(b);
 
     wallBounce(b);
 
-    if (Math.hypot(b.vx, b.vy) > PHYS.stopSpeed) {
+    // 新增：低速截断，避免长时间滑行
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp < PHYS.stopSpeed) {
+      b.vx = 0;
+      b.vy = 0;
+    } else {
       state.inAction = true;
+    }
+
+    // 新增：对白触发 - 首次进入瓦片/区域
+    if (state.terrainGrid && state.tileW && state.tileH) {
+      const cc = Math.floor((b.x - state.mapX) / state.tileW);
+      const rr = Math.floor((b.y - state.mapY) / state.tileH);
+      if (rr >= 0 && cc >= 0 && rr < state.rows && cc < state.cols) {
+        const last = b.lastTileRC;
+        if (!last || last.r !== rr || last.c !== cc) {
+          checkEnterTileTriggers(b, rr, cc);
+          b.lastTileRC = { r: rr, c: cc };
+        }
+      }
     }
   }
 
@@ -1543,17 +2055,24 @@ function update(dt) {
     for (const af of state.artifacts) {
       af.update(dt);
     }
-    // 拾取检测：任意活着的球体接触未被拾取的神器
+    // 拾取检测：加入“闪电神器仅允许玩家可操作棋子拾取”的限制
     for (const af of state.artifacts) {
       if (af.collected) continue;
       for (const b of state.balls) {
         if (!b.alive) continue;
         if (af.checkPickup(b)) {
+          // 限制：闪电神器仅允许玩家可操作的棋子拾取；唐僧不可拾取
+          if (af.type === ARTIFACTS.types.LIGHTNING) {
+            if (!(b.team === 'player' && b.selectable)) {
+              continue;
+            }
+          }
           af.collected = true;
           b.artifactType = af.type;
           b.artifactActive = true;
           b.artifactHits = 0;
           // 可选：拾取闪光特效（复用现有效果系统的话可在此加入）
+          tryTriggerDialogArtifactPickup(b, af.type);
           break;
         }
       }
@@ -1574,13 +2093,14 @@ function update(dt) {
 
   // 新：相机跟随当前回合还能动的球（加入对焦保持）
   {
-    // 对话期间：固定观看全局视图（场地中心、全局缩放）
+    // 对话期间：固定观看全局视图（地图中心、全局缩放）
     if (state.dialog && state.dialog.active) {
       const targetZoom = clamp(CAMERA.zoomGlobal, CAMERA.zoomMin, CAMERA.zoomMax);
       const s = 1 - Math.pow(1 - CAMERA.followLerp, dt * 60);
 
-      const centerX = ARENA.x + ARENA.w / 2;
-      const centerY = ARENA.y + ARENA.h / 2;
+      const R = getMapBounds();
+      const centerX = R.x + R.w / 2;
+      const centerY = R.y + R.h / 2;
 
       const nextZoom = state.camera.zoom + (targetZoom - state.camera.zoom) * s;
       const halfW = (ARENA.w / 2) / nextZoom;
@@ -1589,8 +2109,9 @@ function update(dt) {
       let nx = state.camera.x + (centerX - state.camera.x) * s;
       let ny = state.camera.y + (centerY - state.camera.y) * s;
 
-      nx = clamp(nx, ARENA.x + halfW, ARENA.x + ARENA.w - halfW);
-      ny = clamp(ny, ARENA.y + halfH, ARENA.y + ARENA.h - halfH);
+      // 将相机中心限制在“地图边界”而不是 ARENA
+      nx = clamp(nx, R.l + halfW, R.r - halfW);
+      ny = clamp(ny, R.t + halfH, R.d - halfH);
 
       state.camera.x = nx;
       state.camera.y = ny;
@@ -1648,14 +2169,34 @@ function update(dt) {
 
       const s = 1 - Math.pow(1 - CAMERA.followLerp, dt * 60);
       const nextZoom = state.camera.zoom + (targetZoom - state.camera.zoom) * s;
+
+      // 基于目标缩放计算视窗半宽高
       const halfW = (ARENA.w / 2) / nextZoom;
       const halfH = (ARENA.h / 2) / nextZoom;
 
-      let nx = state.camera.x + (targetX - state.camera.x) * s;
-      let ny = state.camera.y + (targetY - state.camera.y) * s;
+      // 死区尺寸：取视窗的 50% 作为安全区
+      const marginX = Math.floor(halfW * 0.5);
+      const marginY = Math.floor(halfH * 0.5);
 
-      nx = clamp(nx, ARENA.x + halfW, ARENA.x + ARENA.w - halfW);
-      ny = clamp(ny, ARENA.y + halfH, ARENA.y + ARENA.h - halfH);
+      // 仅当目标越过安全区边界时，推动相机中心
+      let desiredCamX = state.camera.x;
+      let desiredCamY = state.camera.y;
+      const dx = targetX - state.camera.x;
+      const dy = targetY - state.camera.y;
+      const maxDx = halfW - marginX;
+      const maxDy = halfH - marginY;
+      if (dx > maxDx) desiredCamX = targetX - maxDx;
+      else if (dx < -maxDx) desiredCamX = targetX + maxDx;
+      if (dy > maxDy) desiredCamY = targetY - maxDy;
+      else if (dy < -maxDy) desiredCamY = targetY + maxDy;
+
+      let nx = state.camera.x + (desiredCamX - state.camera.x) * s;
+      let ny = state.camera.y + (desiredCamY - state.camera.y) * s;
+
+      // 将相机中心限制在“地图边界”而不是 ARENA
+      const R = getMapBounds();
+      nx = clamp(nx, R.l + halfW, R.r - halfW);
+      ny = clamp(ny, R.t + halfH, R.d - halfH);
 
       state.camera.x = nx;
       state.camera.y = ny;
@@ -1668,21 +2209,11 @@ function update(dt) {
     state.currentTurn = 'end';
     state.msg = '失败：唐僧已阵亡\n点击任意位置重开';
   } else if (inRect(tang.x, tang.y, goalRect())) {
-    const allPlayersAlive = state.balls.filter(b => b.team === 'player').every(b => b.alive);
-    if (allPlayersAlive) {
-      state.currentTurn = 'end';
-      // 新增：胜利后通关次数 +1，用于下次开局提升难度
-      state.clears = (state.clears || 0) + 1;
-
-      // 改动：不再仅用 state.msg，而是打开“通关页”
-      state.overlay = state.overlay || {};
-      state.overlay.levelClear = true;
-      // 可选仍保留一份 msg，但 draw() 中会优先绘制“通关页”
-      state.msg = `胜利：护送唐僧成功，且队友全部存活！\n（已通关 ${state.clears} 次）`;
-    } else {
-      state.currentTurn = 'end';
-      state.msg = '失败：唐僧到达，但有队友阵亡\n点击任意位置重开';
-    }
+    state.currentTurn = 'end';
+    state.clears = (state.clears || 0) + 1;
+    state.overlay = state.overlay || {};
+    state.overlay.levelClear = true;
+    state.msg = `胜利：护送唐僧成功！\n（已通关 ${state.clears} 次）`;
   }
 }
 
@@ -1728,10 +2259,12 @@ function draw() {
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, W, H);
 
-  // 场地边框（UI层，固定在屏幕上）
-  ctx.strokeStyle = COLORS.border;
+  // 用蓝黑色描出 ARENA 边界（UI 层）
+  ctx.save();
+  ctx.strokeStyle = COLORS.arenaBoundary;
   ctx.lineWidth = 2;
   ctx.strokeRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
+  ctx.restore();
 
   // 相机变换：只影响世界元素（地形、目标区、球体、拖拽箭头等）
   ctx.save();
@@ -1740,11 +2273,22 @@ function draw() {
   ctx.rect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
   ctx.clip();
 
-  const z = clamp(state.camera?.zoom ?? CAMERA.zoomDefault, CAMERA.zoomMin, CAMERA.zoomMax);
+  const overlayFit = state.overlay && (state.overlay.levelIntro || state.overlay.levelClear);
+  const minZ = overlayFit ? 0.05 : CAMERA.zoomMin;
+  const z = clamp(((state.camera && state.camera.zoom != null) ? state.camera.zoom : CAMERA.zoomDefault), minZ, CAMERA.zoomMax);
   // 将相机中心对齐到场地中心位置，再按缩放与相机位置变换
   ctx.translate(ARENA.x + ARENA.w / 2, ARENA.y + ARENA.h / 2);
   ctx.scale(z, z);
   ctx.translate(-state.camera.x, -state.camera.y);
+
+  // 新增：用蓝黑色描出“地图矩形边界”（世界坐标，受相机影响）
+  ctx.save();
+  ctx.strokeStyle = COLORS.mapBoundary;
+  ctx.lineWidth = Math.max(2, 3 / z); // 保持屏幕像素级可视粗细
+  const mx = state.mapX, my = state.mapY;
+  const mw = state.tileW * state.cols, mh = state.tileH * state.rows;
+  ctx.strokeRect(mx, my, mw, mh);
+  ctx.restore();
 
   // 地形底图（世界坐标，受相机影响）
   // 新增：时间（用于机关动画）
@@ -1754,10 +2298,17 @@ function draw() {
       for (let c = 0; c < state.cols; c++) {
         const ch = state.terrainGrid[r][c];
         const def = TERRAIN[ch] || TERRAIN['.'];
-        const x = ARENA.x + c * state.tileW;
-        const y = ARENA.y + r * state.tileH;
+        const x = state.mapX + c * state.tileW;
+        const y = state.mapY + r * state.tileH;
         ctx.fillStyle = def.color;
-        ctx.fillRect(x, y, state.tileW, state.tileH);
+        // 墙：半格厚度视觉填充（竖向内条）
+        if (ch === 'w') {
+          const thick = Math.floor(Math.min(state.tileW, state.tileH) / 2);
+          const wx = x + Math.floor((state.tileW - thick) / 2);
+          ctx.fillRect(wx, y, thick, state.tileH);
+        } else {
+          ctx.fillRect(x, y, state.tileW, state.tileH);
+        }
 
         // 新增：机关/陷阱可视化覆盖层
         if (ch === 'L') {
@@ -2082,6 +2633,11 @@ function draw() {
 
     // 头像或名称（头像优先，未就绪回退文字）
     if (b.avatarSrc) {
+      // 在绘制前规范化路径并触发加载（兼容微信/浏览器）
+      const src = toPngIfIcon(safeAssetPath(b.avatarSrc));
+      if (src && src !== b.avatarSrc) b.avatarSrc = src;
+      // 预加载（使用通用加载器，内部兼容 wx.createImage/new Image）
+      requestAvatar(b.avatarSrc);
       drawBallAvatar(ctx, b);
     } else {
       ctx.fillStyle = COLORS.text;
@@ -2152,16 +2708,31 @@ function draw() {
   ctx.restore();
 
   // 再次绘制边框（位于世界元素之上，UI层）
-  ctx.strokeStyle = COLORS.border;
+  ctx.save();
+  ctx.strokeStyle = COLORS.arenaBoundary;
   ctx.lineWidth = 2;
   ctx.strokeRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
+  ctx.restore();
 
-  // UI：回合与按钮（不受相机影响）
-  ctx.fillStyle = COLORS.text;
+  // UI：回合信息面板（左上角，不受相机影响）
   ctx.font = '14px sans-serif';
-  const turnText = (state.currentTurn === 'player') ? '玩家回合' :
-                   (state.currentTurn === 'ai') ? '电脑回合' : '游戏结束';
-  ctx.fillText(turnText, ARENA.x + 12, ARENA.y + 36);
+  const roundNum = Math.max(1, state.playerTurnCount || 1);
+  const whoText = (state.currentTurn === 'player') ? '玩家回合' :
+                  (state.currentTurn === 'ai') ? '敌方回合' : '游戏结束';
+  const infoText = (state.currentTurn === 'end') ? whoText : `第 ${roundNum} 回合 · ${whoText}`;
+  const panelX = ARENA.x + 12;
+  const panelY = ARENA.y + 12;
+  const textW = ctx.measureText(infoText).width;
+  const panelW = textW + 16;
+  const panelH = 28;
+  drawRoundedRect(ctx, panelX, panelY, panelW, panelH, 8);
+  ctx.fillStyle = 'rgba(17,24,39,0.78)';
+  ctx.fill();
+  ctx.strokeStyle = '#94a3b866';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillText(infoText, panelX + 8, panelY + 18);
 
   // 结束回合按钮（仅玩家回合显示）
   if (state.currentTurn === 'player') {
@@ -2172,34 +2743,99 @@ function draw() {
     ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
     ctx.fillStyle = COLORS.uiButtonText;
     const t = '结束回合';
-    const tw = ctx.measureText(t).width;
-    ctx.fillText(t, btn.x + (btn.w - tw) / 2, btn.y + 26);
+    const endTw = ctx.measureText(t).width; // 修复：避免与下方重复声明
+    ctx.fillText(t, btn.x + (btn.w - endTw) / 2, btn.y + 26);
     // 提示（若有球在动则按钮不可用）
     if (state.inAction) {
       ctx.fillStyle = '#f8a';
       ctx.font = '12px sans-serif';
-      ctx.fillText('等待停止后可操作', btn.x - 6, btn.y + btn.h + 16);
+      // 底部时把提示画在按钮上方，避免出屏
+      const tipBelowY = btn.y + btn.h + 16;
+      const tipY = (tipBelowY > H - 8) ? (btn.y - 8) : tipBelowY;
+      ctx.fillText('等待停止后可操作', btn.x - 6, tipY);
     }
 
     // 新增：请菩萨按钮
     const pbtn = state.buttonPray;
-    const disabled = state.inAction || state.prayUsedGame || (state.dialog && state.dialog.active);
-    ctx.fillStyle = disabled ? '#334155' : COLORS.uiButton;
+    const disabled = state.inAction || (state.dialog && state.dialog.active);
+    ctx.save();
+    ctx.fillStyle = disabled ? 'rgba(31,59,91,0.5)' : COLORS.uiButton;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
     ctx.fillRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
-    ctx.strokeStyle = '#94a3b8';
     ctx.strokeRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
     ctx.fillStyle = COLORS.uiButtonText;
-    const pt = state.prayUsedGame ? '已请过' : '请菩萨';
-    const ptw = ctx.measureText(pt).width;
-    ctx.fillText(pt, pbtn.x + (pbtn.w - ptw) / 2, pbtn.y + 26);
+    ctx.font = '16px sans-serif';
+    const pt = '请菩萨';
+    const prayTw = ctx.measureText(pt).width; // 修复：使用不同变量名
+    ctx.fillText(pt, pbtn.x + (pbtn.w - prayTw) / 2, pbtn.y + pbtn.h / 2 + 6);
+    ctx.restore();
+  }
+
+  // 玩家回合开始时的“剩余回合数”短时提示
+  if (state.turnsWarningText && state.turnsWarningUntil > now() && state.currentTurn !== 'end') {
+    const tLeft = state.turnsWarningUntil - now();
+    const tDur = state.turnsWarningDurationMs || 2000;
+    const alpha = Math.max(0, Math.min(1, tLeft / tDur));
+
+    ctx.save();
+    // 背板
+    const text = state.turnsWarningText;
+    const padding = 12;
+    ctx.font = '20px sans-serif';
+    const metrics = ctx.measureText(text);
+    const w2 = metrics.width + padding * 2;
+    const h2 = 20 + padding * 2;
+    const x2 = (W - w2) / 2;
+    const y2 = 20;
+
+    ctx.globalAlpha = 0.6 * alpha;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x2, y2, w2, h2);
+
+    ctx.globalAlpha = 1 * alpha;
+    ctx.fillStyle = '#fff';
+    ctx.fillText(text, x2 + padding, y2 + padding + 14);
+
+    ctx.restore();
+  } else {
+    // 到期后清理
+    if (state.turnsWarningUntil > 0 && state.turnsWarningUntil <= now()) {
+      state.turnsWarningText = null;
+      state.turnsWarningUntil = 0;
+    }
+  }
+
+  // 教程步骤提示（置于屏幕顶端，避免遮挡）
+  if (state.tutorialMode && state.tutorialHintText && state.currentTurn !== 'end') {
+    ctx.save();
+
+    const text = state.tutorialHintText;
+    const padding = 12;
+    ctx.font = '20px sans-serif';
+    const metrics = ctx.measureText(text);
+    const w2 = metrics.width + padding * 2;
+    const h2 = 24 + padding * 2;
+    const x2 = (W - w2) / 2;
+    const y2 = 60; // 若还有“剩余回合”提示，该值略低以避免重叠
+
+    ctx.globalAlpha = 0.7;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x2, y2, w2, h2);
+
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#fff';
+    ctx.fillText(text, x2 + padding, y2 + padding + 18);
+
+    ctx.restore();
   }
 
   // 结束提示（置于最上层UI）
   if (state.currentTurn === 'end') {
     if (state.overlay && state.overlay.levelClear) {
       // 显示通关页面，包含下一关名
-      const title = `通关：${state.levelInfo?.name || ''}`;
-      const subtitle = `下一关：${state.levelInfo?.next || ''}`;
+      const title = '通关：' + ((state.levelInfo && state.levelInfo.name) ? state.levelInfo.name : '');
+      const subtitle = '下一关：' + ((state.levelInfo && state.levelInfo.next) ? state.levelInfo.next : '');
       drawLevelOverlay(title, subtitle, '点击任意位置继续');
     } else {
       // 原有的失败/结束提示
@@ -2222,8 +2858,8 @@ function draw() {
 
   // 最顶层：关卡“开始页”
   if (state.overlay && state.overlay.levelIntro) {
-    const title = `本关：${state.levelInfo?.name || ''}`;
-    const subtitle = `下一关：${state.levelInfo?.next || ''}`;
+    const title = '本关：' + ((state.levelInfo && state.levelInfo.name) ? state.levelInfo.name : '');
+    const subtitle = '下一关：' + ((state.levelInfo && state.levelInfo.next) ? state.levelInfo.next : '');
     drawLevelOverlay(title, subtitle, '点击任意位置开始');
   }
 }
@@ -2237,8 +2873,9 @@ function tick() {
 
   if (state.currentTurn !== 'end') {
     update(dt);
-    // AI 回合：在没有动作并且未发射时触发一次
-    if (state.currentTurn === 'ai' && !state.inAction && !state.waitAIShot) {
+    // AI 回合：在“接近静止”并且未发射时触发一次
+    // 原来：if (state.currentTurn === 'ai' && !state.inAction && !state.waitAIShot) {
+    if (state.currentTurn === 'ai' && nearAllStopped() && !state.waitAIShot) {
       state.waitAIShot = true;
       setTimeout(() => {
         aiShootOnce();
@@ -2267,6 +2904,104 @@ function setCameraFocus(ball, holdMs = CAMERA.holdMs) {
   state.cameraFocus = { ballId: ball.id, until: now() + holdMs };
 }
 
+// 新增：让相机自动适配整张地图（在开始页/通关页展示全图）
+function setCameraToFitMap() {
+  const mapW = state.tileW * state.cols;
+  const mapH = state.tileH * state.rows;
+  if (!mapW || !mapH) return;
+
+  const kx = ARENA.w / mapW;
+  const ky = ARENA.h / mapH;
+  const fitZoom = Math.min(kx, ky);
+
+  state.camera.x = state.mapX + mapW / 2;
+  state.camera.y = state.mapY + mapH / 2;
+  state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, fitZoom));
+}
+
+// 输入兼容：为浏览器环境提供 onTouchStart/onTouchMove/onTouchEnd 的简单适配
+function ensureTouchAPIs(canvas) {
+  if (!canvas) return;
+  // 已存在（例如浏览器环境中由外部 shim 注入），则不覆盖
+  if (typeof canvas.onTouchStart === 'function' && typeof canvas.onTouchMove === 'function' && typeof canvas.onTouchEnd === 'function') {
+    return;
+  }
+
+  // 微信小游戏环境：将全局 wx.onTouch* 适配为 canvas.onTouch*
+  try {
+    if (typeof wx !== 'undefined' && typeof wx.onTouchStart === 'function') {
+      const normTouches = (arr) => {
+        const list = Array.isArray(arr) ? arr : [];
+        return list.map(t => {
+          const cx = (typeof t.clientX === 'number') ? t.clientX : t.pageX;
+          const cy = (typeof t.clientY === 'number') ? t.clientY : t.pageY;
+          return { x: cx, y: cy, identifier: (typeof t.identifier === 'number' ? t.identifier : 0) };
+        });
+      };
+      const wrap = (fn) => (ev) => {
+        if (typeof fn !== 'function') return;
+        fn({
+          touches: normTouches(ev && ev.touches),
+          changedTouches: normTouches(ev && (ev.changedTouches || ev.touches)),
+          originalEvent: ev
+        });
+      };
+      canvas.onTouchStart = (fn) => wx.onTouchStart(wrap(fn));
+      canvas.onTouchMove  = (fn) => wx.onTouchMove(wrap(fn));
+      canvas.onTouchEnd   = (fn) => wx.onTouchEnd(wrap(fn));
+      return;
+    }
+  } catch (_) {}
+
+  // 浏览器环境回退：用鼠标/触摸事件模拟 onTouchStart/Move/End
+  if (typeof canvas.addEventListener === 'function') {
+    const getPoint = (ev) => {
+      try {
+        const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+        let cx = 0, cy = 0;
+        if (ev && ev.touches && ev.touches[0]) {
+          cx = (typeof ev.touches[0].clientX === 'number' ? ev.touches[0].clientX : ev.touches[0].pageX);
+          cy = (typeof ev.touches[0].clientY === 'number' ? ev.touches[0].clientY : ev.touches[0].pageY);
+        } else if (ev && ev.changedTouches && ev.changedTouches[0]) {
+          cx = (typeof ev.changedTouches[0].clientX === 'number' ? ev.changedTouches[0].clientX : ev.changedTouches[0].pageX);
+          cy = (typeof ev.changedTouches[0].clientY === 'number' ? ev.changedTouches[0].clientY : ev.changedTouches[0].pageY);
+        } else {
+          cx = (typeof ev.clientX === 'number' ? ev.clientX : 0);
+          cy = (typeof ev.clientY === 'number' ? ev.clientY : 0);
+        }
+        return { x: cx - rect.left, y: cy - rect.top };
+      } catch (_) { return { x: 0, y: 0 }; }
+    };
+    const wrapEvent = (ev) => {
+      const p = getPoint(ev);
+      return { touches: [{ x: p.x, y: p.y }], changedTouches: [{ x: p.x, y: p.y }] };
+    };
+    canvas.onTouchStart = (fn) => {
+      const h = (ev) => fn && fn(wrapEvent(ev));
+      canvas.addEventListener('mousedown', h);
+      canvas.addEventListener('touchstart', h, { passive: true });
+    };
+    canvas.onTouchMove = (fn) => {
+      const h = (ev) => fn && fn(wrapEvent(ev));
+      const moveTarget = (typeof window !== 'undefined' && window.addEventListener) ? window : canvas;
+      moveTarget.addEventListener('mousemove', h);
+      moveTarget.addEventListener && moveTarget.addEventListener('touchmove', h, { passive: true });
+    };
+    canvas.onTouchEnd = (fn) => {
+      const h = (ev) => fn && fn(wrapEvent(ev));
+      const endTarget = (typeof window !== 'undefined' && window.addEventListener) ? window : canvas;
+      endTarget.addEventListener('mouseup', h);
+      endTarget.addEventListener && endTarget.addEventListener('touchend', h, { passive: true });
+      endTarget.addEventListener && endTarget.addEventListener('touchcancel', h, { passive: true });
+    };
+  } else {
+    // 最低限度：定义空函数避免 TypeError（但不会触发交互）
+    canvas.onTouchStart = (fn) => {};
+    canvas.onTouchMove = (fn) => {};
+    canvas.onTouchEnd = (fn) => {};
+  }
+}
+
 // 输入事件
 function pickSelectableBallAt(x, y) {
   // 从上到下找被点中的玩家球
@@ -2283,13 +3018,22 @@ function allStopped() {
   return !state.balls.some(b => b.alive && b.isMoving());
 }
 
+function nearAllStopped() {
+  const thr = PHYS.nearStopSpeed || PHYS.stopSpeed;
+  return !state.balls.some(b => b.alive && Math.hypot(b.vx, b.vy) > thr);
+}
+
+function canActNow() {
+  // 玩家“几乎静止”即可继续出手
+  return nearAllStopped();
+}
+
 // 新增：请菩萨触发逻辑（对话后收走：优先血最多的大妖怪，否则首个小妖怪）
 function triggerPray() {
-  // 仅玩家回合、无动作中、且无对话时可用；每局一次
+  // 仅玩家回合、无动作中、且无对话时可用；可反复使用
   if (state.currentTurn !== 'player') return;
   if (state.inAction) return;
   if (state.dialog && state.dialog.active) return;
-  if (state.prayUsedGame) return;
 
   // 仅考虑存活敌人，无敌则无需触发
   const enemies = state.balls.filter(b => b.alive && b.team === 'enemy');
@@ -2302,36 +3046,28 @@ function triggerPray() {
     return cand || state.balls.find(b => b.alive && b.team === 'player') || null;
   })();
 
-  // 发起者头像（优先用全身像，其次用球的头像）
-  const fullbodyMap = {
-    '悟空': 'images/fullbody/悟空.png',
-    '八戒': 'images/fullbody/八戒.png',
-    '沙僧': 'images/fullbody/沙僧.png',
-    '唐僧': 'images/fullbody/唐僧.jpg'
-  };
-  const reqAvatar = requester ? (fullbodyMap[requester.name] || requester.avatarSrc || null) : null;
-
-  // 锁定用量（每局一次），并开始对话；对话结束后再执行“收走”
-  state.prayUsedGame = true;
+  const reqAvatar = requester
+    ? (FULLBODY_MAP[requester.name] || requester.avatarSrc || 'images/fullbody/wukong.png')
+    : (FULLBODY_MAP['悟空'] || 'images/fullbody/wukong.png');
 
   startDialogue([
     { name: requester?.name || '弟子', text: '救苦救难的菩萨帮帮忙', avatarSrc: reqAvatar, side: 'left' },
-    { name: '观世音菩萨', text: '好的，帮你收一个妖怪', avatarSrc: 'images/fullbody/菩萨.png', side: 'right' }
+    { name: '观世音菩萨', text: '好的，帮你收一个妖怪', avatarSrc: 'images/fullbody/pusa.png', side: 'right' }
   ], () => {
-    // 判定“大妖怪”
-    const isBig = (b) => !!b.retaliate || (b.r >= 20) || (b.maxHp >= 100);
+    const enemies2 = state.balls.filter(b => b.alive && b.team === 'enemy');
+    if (enemies2.length === 0) return;
 
-    const bigs = enemies.filter(isBig);
+    const isBig = (b) => !!b.retaliate || (b.r >= 20) || (b.maxHp >= 100);
+    const bigs = enemies2.filter(isBig);
     let target = null;
     if (bigs.length > 0) {
       bigs.sort((a, b) => (b.hp || 0) - (a.hp || 0));
       target = bigs[0];
     } else {
-      target = enemies.find(b => !isBig(b)) || null;
+      target = enemies2.find(b => !isBig(b)) || null;
     }
     if (!target) return;
 
-    // 相机对焦和“收走”特效
     setCameraFocus(target);
     state.effects && state.effects.push({
       type: 'banish',
@@ -2342,33 +3078,55 @@ function triggerPray() {
       life: 800
     });
 
-    // 真正“收走”
     target.alive = false;
   });
 }
 
-canvas.onTouchStart(e => {
+ensureTouchAPIs(canvas);
+
+canvas.onTouchStart(async e => {
   // 新增：覆盖层优先处理
   if (state.overlay && (state.overlay.levelIntro || state.overlay.levelClear)) {
     // 点击一次关闭开始页，或从通关页进入下一关
     if (state.overlay.levelIntro) {
       state.overlay.levelIntro = false;
+      // 新增：开始游戏时切回局部视野（默认缩放、居中）
+      state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomDefault));
+      state.camera.x = ARENA.x + ARENA.w / 2;
+      state.camera.y = ARENA.y + ARENA.h / 2;
       return; // 不推进对白，不触发其它逻辑
     }
     if (state.overlay.levelClear) {
       state.overlay.levelClear = false;
 
-      // 进入下一关：用“下一关名”顶替为当前关名
-      if (state.levelInfo && state.levelInfo.next) {
-        state.levelInfo.name = state.levelInfo.next;
-        // 下一关的下一关名仍为占位，等你告知
-        state.levelInfo.next = state.levelInfo.next || '请提供下一关名';
+      // 进入下一关：提升索引并加载地图文件
+      state.levelIndex = Math.min(state.levelIndex + 1, LEVEL_FILES.length - 1);
+      const nextFile = LEVEL_FILES[state.levelIndex];
+      const ok = await loadLevelFromUrl(nextFile);
+      if (!ok) {
+        state.currentTurn = 'end';
+        state.msg = `下一关加载失败：${nextFile}`;
+        return;
       }
 
-      // 重开游戏并显示“下一关开始页”
+      await loadDialogConfigForCurrentLevel();
+      const nameFromMeta = state.lastLoadedMeta?.name;
+      const nameFromFile = (nextFile.split('/').pop() || '').replace(/\.[^/.]+$/, '');
+      const nextNextFile = LEVEL_FILES[state.levelIndex + 1];
+      const nextName = nextNextFile ? (nextNextFile.split('/').pop() || '').replace(/\.[^/.]+$/, '') : '请提供下一关名';
+      state.levelInfo = { name: nameFromMeta || nameFromFile, next: nextName };
+
       resetGame();
       state.currentTurn = 'player';
       state.overlay.levelIntro = true;
+      // 新增：新关开始页仍显示全图（全局视角）
+      if (typeof setCameraToFitMap === 'function') {
+        setCameraToFitMap();
+      } else {
+        state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomGlobal));
+        state.camera.x = ARENA.x + ARENA.w / 2;
+        state.camera.y = ARENA.y + ARENA.h / 2;
+      }
       return;
     }
   }
@@ -2377,7 +3135,7 @@ canvas.onTouchStart(e => {
   if (state.dialog && state.dialog.active) {
     const d = state.dialog;
     const touch = e.touches && e.touches[0];
-    const sx = touch?.x, sy = touch?.y;
+    const sx = (touch ? touch.x : null), sy = (touch ? touch.y : null);
     const item = d.items[d.idx];
 
     if (item && Array.isArray(item.choices) && item.choices.length && d.choiceRects && sx != null) {
@@ -2402,7 +3160,7 @@ canvas.onTouchStart(e => {
               r: 18,
               maxHp: 100,
               x: newX, y: newY,
-              avatarSrc: 'images/icons/iconmatou.svg'
+              avatarSrc: 'images/icons/iconmatou.png'
             }));
           }
         }
@@ -2436,14 +3194,15 @@ canvas.onTouchStart(e => {
   }
 
   if (state.currentTurn !== 'player') return;
-  if (state.inAction) return; // 有球在动禁止操作
+  if (!canActNow()) return; // 新：允许“接近静止”时提前操作
 
   // 先做 UI 按钮命中（用屏幕坐标）
   if (state.currentTurn === 'player') {
     const btn = state.buttonEnd;
     if (inRect(sx, sy, btn)) {
-      if (allStopped()) {
-        startTurn('ai'); // 修改：统一切到 AI 回合并重置敌方的 movedThisTurn
+      // 原来：allStopped()；改为接近静止即可切换
+      if (nearAllStopped()) {
+        startTurn('ai'); // 接近静止即可切到 AI 回合
       }
       return;
     }
@@ -2465,6 +3224,13 @@ canvas.onTouchStart(e => {
     state.dragBall = b;
     state.dragStart = { x, y };  // 世界坐标起点
     state.dragPos = { x, y };    // 世界坐标当前位置
+
+    // 教程第0步 -> 第1步：按下拖拽成功
+    if (state.tutorialMode && state.tutorialStep === 0 && b.team === 'player') {
+      state._tutorialDragDown = true;
+      state.tutorialStep = 1;
+      state.tutorialHintText = '松手发射';
+    }
   }
 });
 
@@ -2489,6 +3255,17 @@ canvas.onTouchEnd(e => {
   // 释放时，使用世界坐标计算冲量（反向拉->相反方向发射）
   const dx = state.dragPos.x - state.dragStart.x;
   const dy = state.dragPos.y - state.dragStart.y;
+
+  // 教程第1步 -> 第2步：检测有效发射（拖拽距离阈值）
+  if (state.tutorialMode && state.tutorialStep === 1 && b.team === 'player') {
+    const dist = Math.hypot(dx, dy);
+    if (dist > 2) { // 轻阈值：避免误触（单位为世界坐标）
+      state._tutorialReleased = true;
+      state.tutorialStep = 2;
+      state.tutorialHintText = '撞击小妖，把他们击飞';
+    }
+  }
+
   const pull = clamp(Math.hypot(dx, dy), 0, PHYS.maxPull);
   if (pull > 1e-2) {
     const k = PHYS.powerK;
@@ -2535,7 +3312,7 @@ function aiShootOnce() {
     candidates.sort((a, b) =>
       Math.hypot(a.w.x - me.x, a.w.y - me.y) - Math.hypot(b.w.x - me.x, b.w.y - me.y)
     );
-    preferredWell = candidates[0]?.w || null;
+    preferredWell = (candidates[0] && candidates[0].w) ? candidates[0].w : null;
   } else if (wellsStatus.length > 0) {
     const anyEnemyOccupy = wellsStatus.some(ws => ws.enemy);
     if (!anyEnemyOccupy) {
@@ -2623,18 +3400,18 @@ function aiShootOnce() {
   me.applyImpulse(dirx * power * PHYS.powerK, diry * power * PHYS.powerK);
   me.movedThisTurn = true;
 
-  // 等到静止后，若还有未动敌方则继续；否则切回玩家
+  // 等到接近静止后，若还有未动敌方则继续；否则切回玩家
   const waitNext = () => {
     if (state.currentTurn !== 'ai') return;
-    if (allStopped()) {
+    if (nearAllStopped()) {
       const remain = state.balls.some(b => b.alive && b.team === 'enemy' && !b.movedThisTurn);
       if (remain) setTimeout(() => aiShootOnce(), 300);
       else startTurn('player');
     } else {
-      setTimeout(waitNext, 200);
+      setTimeout(waitNext, 150); // 略微加快轮询，手感更快
     }
   };
-  setTimeout(waitNext, 500);
+  setTimeout(waitNext, 380);
 }
 
 // 新增：被动机关逻辑（玩家回合开始时触发）
@@ -2644,7 +3421,11 @@ function triggerPassiveMechanisms() {
   updateSwitchStates();
   updateGateStates();
   updateRotateDoorStates();
-  triggerLightningArtifacts();
+  // 闪电神器：仅在本局第一次玩家回合开始时触发一次
+  if (!state.lightningAppliedAtGameStart) {
+    triggerLightningArtifacts();
+    state.lightningAppliedAtGameStart = true;
+  }
 }
 
 // 工具：判断球心是否在指定瓦片(rr, cc)内
@@ -2796,6 +3577,25 @@ function startTurn(team) {
   state.inAction = false;
   state.waitAIShot = false;
 
+  // 新增：玩家回合计数与失败判定
+  if (team === 'player') {
+    // state.prayUsedTurn = false; // 取消该标记
+    state.playerTurnCount = (state.playerTurnCount || 0) + 1;
+
+    // 在失败判定前设置“剩余回合数”提示（仅当配置了 turnsToFailure 且唐僧仍未救出）
+    if (state.turnsToFailure && state.tangLocked && state.playerTurnCount <= state.turnsToFailure) {
+      const remaining = Math.max(0, state.turnsToFailure - state.playerTurnCount + 1); // 含本回合
+      state.turnsWarningText = `提示：还剩 ${remaining} 回合未救出唐僧将自动失败`;
+      state.turnsWarningUntil = Date.now() + (state.turnsWarningDurationMs || 2000);
+    }
+
+    if (state.turnsToFailure && state.tangLocked && state.playerTurnCount > state.turnsToFailure) {
+      state.currentTurn = 'end';
+      state.msg = `失败：超过 ${state.turnsToFailure} 回合仍未救出唐僧\n点击任意位置重开`;
+      return;
+    }
+  }
+
   // 新增：开始一个新回合时递增回合计数
   if (team === 'player' || team === 'ai') {
     state.turnCount += 1;
@@ -2816,84 +3616,84 @@ function startTurn(team) {
   // 每局一次，不再回合重置，请勿在这里改动
 }
 (async function boot() {
-  let loaded = false;
   try {
-    loaded = await loadLevelFromUrl('maps/demo.txt');
-    if (!loaded) {
-      // 使用内置 DEMO_MAP
-      let lvl = parseLevelFromText(DEMO_MAP);
-      // 新增：按 MAP_SUBDIV 细分地图
-      lvl = upscaleLevel(lvl, MAP_SUBDIV);
+    await ensureImagesSubpackageLoaded();
+    const currentFile = LEVEL_FILES[state.levelIndex] || LEVEL_FILES[0];
+    const ok = await loadLevelFromUrl(currentFile);
+    if (!ok) throw new Error('地图加载失败');
+    await loadDialogConfigForCurrentLevel();
 
-      state.terrainGrid = lvl.grid;
-      state.rows = lvl.rows;
-      state.cols = lvl.cols;
-      state.tileW = (ARENA.w) / state.cols;
-      state.tileH = (ARENA.h) / state.rows;
-      state.spawns = lvl.spawns;
-    }
-  } catch (e) {
-    console.warn('地图加载失败，使用内置 DEMO_MAP：', e);
-    let lvl = parseLevelFromText(DEMO_MAP);
-    // 若使用地图细分，别忘了走相同的 upscale 流程
-    lvl = upscaleLevel(lvl, MAP_SUBDIV);
+    // 根据元数据或文件名设置“本关/下一关”
+    const nameFromMeta = state.lastLoadedMeta && state.lastLoadedMeta.name;
+    const nameFromFile = (currentFile.split('/').pop() || '').replace(/\.[^/.]+$/, '');
+    const nextFile = LEVEL_FILES[state.levelIndex + 1];
+    const nextName = nextFile ? (nextFile.split('/').pop() || '').replace(/\.[^/.]+$/, '') : '请提供下一关名';
 
-    state.terrainGrid = lvl.grid;
-    state.rows = lvl.rows;
-    state.cols = lvl.cols;
-    state.tileW = (ARENA.w) / state.cols;
-    state.tileH = (ARENA.h) / state.rows;
-    state.spawns = lvl.spawns;
-  }
-  resetGame();
+    state.levelInfo = { name: nameFromMeta || nameFromFile, next: nextName };
+    state.overlay = state.overlay || {};
+    state.overlay.levelIntro = true;
+    state.overlay.levelClear = false;
 
-  // 新增：初始化关卡信息与开始页
-  state.levelInfo = state.levelInfo || { name: '黄凤岭', next: '请提供下一关名' };
-  state.levelInfo.name = '黄凤岭';
-  state.levelInfo.next = state.levelInfo.next || '请提供下一关名';
-  state.overlay = state.overlay || {};
-  state.overlay.levelIntro = true;
-  state.overlay.levelClear = false;
+    // 新增：开始页显示全图
+    setCameraToFitMap();
 
-  // 开场对白（新增白龙马分支）
-  startDialogue([
-    { name: '孙悟空', text: '师父莫慌！俺老孙护你周全。', avatarSrc: 'images/fullbody/悟空.png', side: 'left' },
-    { name: '唐僧',   text: '阿弥陀佛，切莫逞强，且小心前路。', avatarSrc: 'images/fullbody/唐僧.jpg', side: 'right' },
-    { name: '八戒',   text: '师兄师父放心，有我老猪在！',       avatarSrc: 'images/fullbody/八戒.png', side: 'left' },
-    { name: '沙僧',   text: '谨遵师父与大哥之命。',             avatarSrc: 'images/fullbody/沙僧.png', side: 'right' },
-    { name: '白龙马', text: '大圣，要不要我也来帮一把？只要给我一顿人吃的饱饭，我便化形助阵，如何？', avatarSrc: 'images/fullbody/小白龙.png', side: 'right' },
-    {
-      name: '孙悟空',
-      text: '嘿，师弟还挑口味？',
-      avatarSrc: 'images/fullbody/悟空.png',
-      side: 'left',
-      choices: [
+    // 成功加载关卡后初始化游戏
+    resetGame();
+
+    // 新增：加载每关对话配置，并优先使用配置的 opening
+    await loadDialogConfigForCurrentLevel();
+    if (state.dialogConfig && Array.isArray(state.dialogConfig.opening)) {
+      startDialogue(state.dialogConfig.opening);
+    } else {
+      // 回退：使用原本硬编码的开场对白
+      const openingDialogs = [
+        { name: '孙悟空', text: '师父莫慌！俺老孙护你周全。', avatarSrc: 'images/fullbody/wukong.png', side: 'left' },
+        { name: '唐僧',   text: '阿弥陀佛，切莫逞强，且小心前路。', avatarSrc: 'images/fullbody/tangseng.jpg', side: 'right' },
+        { name: '八戒',   text: '师兄师父放心，有我老猪在！',       avatarSrc: 'images/fullbody/bajie.png', side: 'left' },
+        { name: '沙僧',   text: '谨遵师父与大哥之命。',             avatarSrc: 'images/fullbody/shaseng.png', side: 'right' },
+        { name: '白龙马', text: '大圣，要不要我也来帮一把？只要给我一顿人吃的饱饭，我便化形助阵，如何？', avatarSrc: 'images/fullbody/xiaobailong.png', side: 'right' },
+      ];
+      const someOtherDialog = { name: '孙悟空', text: '一边呆着吃草去。', avatarSrc: 'images/fullbody/wukong.png', side: 'left' };
+      const joinDialog = { name: '孙悟空',  text: '好的，多谢师弟相助！', avatarSrc: 'images/fullbody/wukong.png', side: 'left' };
+      const joinDialog2 = { name: '小白龙', text: '我吃饱了，我们一起救师傅去吧', avatarSrc: 'images/fullbody/xiaobailong.png', side: 'right' };
+
+      startDialogue([
+        ...openingDialogs,
         {
-          text: '一边呆着吃草去',
-          next: [
-            { name: '孙悟空', text: '一边呆着吃草去。', avatarSrc: 'images/fullbody/悟空.png', side: 'left' }
-          ]
-        },
-        {
-          text: '好的，多谢师弟相助',
-          effect: 'spawn_xiaobailong',
-          next: [
-            { name: '孙悟空',  text: '好的，多谢师弟相助！', avatarSrc: 'images/fullbody/悟空.png', side: 'left' },
-            { name: '小白龙', text: '我吃饱了，我们一起救师傅去吧', avatarSrc: 'images/fullbody/小白龙.png', side: 'right' }
+          name: '孙悟空',
+          text: '嘿，师弟还挑口味？',
+          avatarSrc: 'images/fullbody/wukong.png',
+          side: 'left',
+          choices: [
+            {
+              text: '一边呆着吃草去',
+              next: [ someOtherDialog ]
+            },
+            {
+              text: '好的，多谢师弟相助',
+              effect: 'spawn_xiaobailong',
+              next: [ joinDialog, joinDialog2 ]
+            }
           ]
         }
-      ]
+      ]);
     }
-  ]);
 
-  // 新增：对白开始时，立即切到全局视角，避免首帧局部放大闪烁
-  state.camera.x = ARENA.x + ARENA.w / 2;
-  state.camera.y = ARENA.y + ARENA.h / 2;
-  state.camera.zoom = CAMERA.zoomGlobal;
+    // 对白开始时切到全局视角
+    state.camera.x = ARENA.x + ARENA.w / 2;
+    state.camera.y = ARENA.y + ARENA.h / 2;
+    state.camera.zoom = CAMERA.zoomGlobal;
 
-  state.lastTime = now();
-  console.log('[game] init', { W, H, DPR, ballCount: state.balls.length, turn: state.currentTurn, mapLoaded: loaded });
-  tick();
+    state.lastTime = now();
+    console.log('[game] init', { W, H, DPR, ballCount: state.balls.length, turn: state.currentTurn, mapLoaded: true, levelFile: currentFile });
+    tick();
+  } catch (e) {
+    console.error('加载关卡失败：', e);
+    state.currentTurn = 'end';
+    state.msg = '地图加载失败：请检查 maps 目录是否存在关卡文件';
+    state.lastTime = now();
+    tick();
+  }
 })();
 if (typeof window !== 'undefined') {
   window.addEventListener('error', (e) => {

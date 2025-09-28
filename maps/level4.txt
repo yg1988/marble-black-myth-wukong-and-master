@@ -1,0 +1,9 @@
+# name=流沙河
+# turnsToFailure=16
+# tutorial=0
+wwwwwwwwwwwwwwwwwwww
+w.1..s..s..E..G..T.w
+w..sdd..s..mm..E..w
+w..s..s..g..S..g..w
+w..s..s..g..O..g..w
+wwwwwwwwwwwwwwwwwwww

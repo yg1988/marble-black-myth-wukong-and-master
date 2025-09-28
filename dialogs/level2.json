@@ -1,0 +1,34 @@
+{
+  "opening": [
+    { "name": "孙悟空", "text": "第二关妖风更急，跟紧俺老孙。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "唐僧", "text": "切记慈悲，但也要自保。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" }
+  ],
+  "triggers": {
+    "artifact_pickup": [
+      {
+        "when": { "type": "lightning", "team": "player" },
+        "first_time": true,
+        "dialog": [
+          { "name": "孙悟空", "text": "雷法到手！看俺劈他个外焦里嫩！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+        ]
+      },
+      {
+        "when": { "type": "immunity", "team": "player" },
+        "first_time": true,
+        "dialog": [
+          { "name": "沙僧", "text": "这护体神光可挡一时杀伐，稳住节奏。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+        ]
+      }
+    ],
+    "enter_tile": [
+      {
+        "rect": { "r1": 8, "c1": 10, "r2": 12, "c2": 15 },
+        "team": "player",
+        "first_time": true,
+        "dialog": [
+          { "name": "八戒", "text": "前头像是个机关阵，小心脚下！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+        ]
+      }
+    ]
+  }
+}

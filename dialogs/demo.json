@@ -1,0 +1,27 @@
+{
+  "opening": [
+    { "name": "孙悟空", "text": "黄凤岭到啦，师父在前方。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "唐僧", "text": "谨慎行事，切莫鲁莽。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" }
+  ],
+  "triggers": {
+    "artifact_pickup": [
+      {
+        "when": { "type": "lightning", "team": "player" },
+        "first_time": true,
+        "dialog": [
+          { "name": "孙悟空", "text": "这紫电是好东西，收着！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+        ]
+      }
+    ],
+    "enter_tile": [
+      {
+        "rect": { "r1": 10, "c1": 20, "r2": 12, "c2": 24 },
+        "team": "player",
+        "first_time": true,
+        "dialog": [
+          { "name": "沙僧", "text": "前面是妖洞口，小心！", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+        ]
+      }
+    ]
+  }
+}
