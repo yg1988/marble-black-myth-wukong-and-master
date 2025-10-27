@@ -11,12 +11,15 @@
     #login {
       position: fixed; inset: 0;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      background: radial-gradient(1200px 600px at 50% 0%, rgba(255,255,255,0.55), rgba(255,255,255,0)) #E6FAF7;
-      color: #2b2b2b; z-index: 10;
+      /* 背景图 + 轻微渐变叠加，保证文字可读性 */
+      background:
+        linear-gradient(rgba(0,0,0,0.25), rgba(0,0,0,0.25)),
+        url("images/start_bg.jpg") center/cover no-repeat;
+      color: #fff; z-index: 10;
       font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial;
     }
     .title { font-size: 40px; font-weight: 800; letter-spacing: 2px; margin: 0 0 18px; }
-    .subtitle { font-size: 14px; color: #5f6c7b; margin-bottom: 18px; }
+    .subtitle { font-size: 14px; color: #e6e9ee; margin-bottom: 18px; }
     /* 跑动动画区与按钮保持原样 */
     .anim { width: min(920px, 92vw); height: 140px; position: relative; overflow: hidden; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid #2a3b55; }
     .row { position: absolute; left: 0; right: 0; height: 70px; display: flex; align-items: center; overflow: hidden; }
@@ -45,7 +48,7 @@
       background: #0f2136; color: #6e7d91; border-color: #25364f; cursor: not-allowed; opacity: 0.8;
     }
   </style>
-  <link rel="icon" href="images/icons/chukou.svg" type="image/svg+xml">
+  <link rel="icon" href="images/icons/chukou.png" type="image/png">
   <link rel="alternate icon" href="images/icons/item_scenery_30-pressed.png" type="image/png" sizes="32x32">
 </head>
 <body>
@@ -59,19 +62,19 @@
       <div class="row top">
         <div class="track">
           <!-- 一段序列 -->
-          <img class="icon" src="images/icons/gufeng_guzhuang_tangseng.svg" alt="唐僧">
+          <img class="icon" src="images/icons/gufeng_guzhuang_tangseng.png" alt="唐僧">
           <div class="sep"></div>
-          <img class="icon" src="images/icons/a-1f479.svg" alt="妖怪">
-          <img class="icon small" src="images/icons/spider-alt.svg" alt="妖怪">
-          <img class="icon small" src="images/icons/Bat.svg" alt="妖怪">
-          <img class="icon small" src="images/icons/xiaoguaishou.svg" alt="妖怪">
+          <img class="icon" src="images/icons/a-1f479.png" alt="妖怪">
+          <img class="icon small" src="images/icons/spider-alt.png" alt="妖怪">
+          <img class="icon small" src="images/icons/Bat.png" alt="妖怪">
+          <img class="icon small" src="images/icons/xiaoguaishou.png" alt="妖怪">
           <!-- 复制一份以无缝循环 -->
-          <img class="icon" src="images/icons/gufeng_guzhuang_tangseng.svg" alt="唐僧">
+          <img class="icon" src="images/icons/gufeng_guzhuang_tangseng.png" alt="唐僧">
           <div class="sep"></div>
-          <img class="icon" src="images/icons/a-1f479.svg" alt="妖怪">
-          <img class="icon small" src="images/icons/spider-alt.svg" alt="妖怪">
-          <img class="icon small" src="images/icons/Bat.svg" alt="妖怪">
-          <img class="icon small" src="images/icons/xiaoguaishou.svg" alt="妖怪">
+          <img class="icon" src="images/icons/a-1f479.png" alt="妖怪">
+          <img class="icon small" src="images/icons/spider-alt.png" alt="妖怪">
+          <img class="icon small" src="images/icons/Bat.png" alt="妖怪">
+          <img class="icon small" src="images/icons/xiaoguaishou.png" alt="妖怪">
         </div>
       </div>
 
@@ -79,17 +82,17 @@
       <div class="row bottom">
         <div class="track">
           <!-- 一段序列 -->
-          <img class="icon" src="images/icons/icon-test.svg" alt="悟空">
-          <img class="icon" src="images/icons/boar.svg" alt="八戒">
-          <img class="icon small" src="images/icons/bald-man-face-with-beard-and-sunglasses.svg" alt="沙僧">
+          <img class="icon" src="images/icons/icon-test.png" alt="悟空">
+          <img class="icon" src="images/icons/boar.png" alt="八戒">
+          <img class="icon small" src="images/icons/bald-man-face-with-beard-and-sunglasses.png" alt="沙僧">
           <div class="sep"></div>
-          <img class="icon small" src="images/icons/a-1f479.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/a-1f479.png" alt="妖怪">
           <!-- 复制一份以无缝循环 -->
-          <img class="icon" src="images/icons/icon-test.svg" alt="悟空">
-          <img class="icon" src="images/icons/boar.svg" alt="八戒">
-          <img class="icon small" src="images/icons/bald-man-face-with-beard-and-sunglasses.svg" alt="沙僧">
+          <img class="icon" src="images/icons/icon-test.png" alt="悟空">
+          <img class="icon" src="images/icons/boar.png" alt="八戒">
+          <img class="icon small" src="images/icons/bald-man-face-with-beard-and-sunglasses.png" alt="沙僧">
           <div class="sep"></div>
-          <img class="icon small" src="images/icons/a-1f479.svg" alt="妖怪">
+          <img class="icon small" src="images/icons/a-1f479.png" alt="妖怪">
         </div>
       </div>
     </div>

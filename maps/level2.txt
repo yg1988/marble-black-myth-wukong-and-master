@@ -1,9 +1,20 @@
-# name=平顶山
+# name=黑风山
 # turnsToFailure=14
 # tutorial=0
-wwwwwwwwwwwwwwwwwwww
-w.1..g..E...m...G.Tw
-w..mmm..E..sss..O..w
-w..g..S..mm..R..g..w
-w..d..L..ggg..E..g.w
-wwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwww
+w.1..g..E...m....G..T......w
+w..mmm..E..sss..O............w
+w..g..S..mm..R..g............w
+w..d..L..ggg..E..g...........w
+w.............ww.............w
+w............................w
+w............................w
+w..........w..................w
+w............................w
+w............................w
+w....ww.......................w
+w............................w
+w............................w
+w...........H......E.........w
+w...............G............w
+wwwwwwwwwwwwwwwwwwwwwwwwwwww

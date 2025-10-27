@@ -5,7 +5,9 @@
       { "type": "file",  "value": "map-tools.js" },
       { "type": "suffix","value": ".svg" },
       { "type": "glob",  "value": "maps_fixed/**" },
-      { "type": "file",  "value": "index.html" }
+      { "type": "file",  "value": "index.html" },
+      { "type": "glob", "value": "tools/**" },
+      { "type": "file", "value": "tools/compress_images.py" }
     ]
   },
   "miniprogramRoot": "./",

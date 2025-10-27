@@ -1,6 +1,76 @@
 // Rescue TangSeng - WeChat Mini Game (no external engine)
 console.log('[game] start');
 
+// 背景音乐管理（网页与微信双环境兼容）
+const BGM = { element: null, wxCtx: null, started: false };
+
+function setupBackgroundMusic() {
+    const filePlain = 'audio/快救师傅广告片配乐.mp3'; // 原始中文文件名
+    const fileEncoded = encodeURI(filePlain);         // 网页端使用编码路径
+
+    // 微信小游戏环境：使用原始路径，不做编码
+    if (typeof wx !== 'undefined' && typeof wx.createInnerAudioContext === 'function') {
+        try {
+            const ctx = wx.createInnerAudioContext();
+            ctx.src = filePlain;        // 关键：不要 encodeURI
+            ctx.loop = true;
+
+            // 直接尝试播放（若策略限制，可在 onShow 或用户交互后再播放）
+            try { ctx.autoplay = true; } catch (e) {}
+            try { ctx.play(); } catch (e) {}
+
+            if (typeof ctx.onError === 'function') {
+                ctx.onError(err => { try { console.error('[bgm] wx audio error', err); } catch (_) {} });
+            }
+            if (typeof ctx.onPlay === 'function') {
+                ctx.onPlay(() => { BGM.started = true; });
+            }
+            // 若需要在返回前台时恢复播放
+            if (typeof wx.onShow === 'function') {
+                try {
+                    wx.onShow(() => { try { ctx.play(); } catch (e) {} });
+                } catch (_) {}
+            }
+
+            BGM.wxCtx = ctx;
+        } catch (e) {
+            try { console.warn('[bgm] wx init failed:', e && e.message ? e.message : e); } catch (_) {}
+        }
+        return;
+    }
+
+    // 网页环境：使用编码后的 URL，兼容中文文件名与服务器路径
+    try {
+        const audio = new Audio(fileEncoded);
+        audio.loop = true;
+        audio.volume = 0.5;
+        BGM.element = audio;
+
+        const resume = () => {
+            audio.play().then(() => {
+                BGM.started = true;
+                removeResumeListeners();
+            }).catch(() => { /* 仍可能被策略拦截，继续等待手势 */ });
+        };
+        const removeResumeListeners = () => {
+            ['pointerdown', 'touchstart', 'mousedown', 'keydown'].forEach(ev => {
+                try { document.removeEventListener(ev, resume); } catch (_) {}
+            });
+        };
+
+        // 尝试直接播放；若被策略拦截则等待手势触发
+        audio.play().then(() => {
+            BGM.started = true;
+        }).catch(() => {
+            ['pointerdown', 'touchstart', 'mousedown', 'keydown'].forEach(ev => {
+                try { document.addEventListener(ev, resume, { passive: true }); } catch (_) {}
+            });
+        });
+    } catch (e) {
+        try { console.warn('[bgm] html audio init failed:', e && e.message ? e.message : e); } catch (_) {}
+    }
+}
+
 const sys = wx.getSystemInfoSync();
 const DPR = sys.pixelRatio || 1;
 const W = sys.windowWidth;
@@ -13,20 +83,32 @@ const ctx = canvas.getContext('2d');
 ctx.scale(DPR, DPR);
 
 // 顶层新增：确保 images 分包已加载（H5 环境自动跳过）
-async function ensureImagesSubpackageLoaded() {
-  try {
-    if (typeof wx === 'object' && wx && typeof wx.loadSubpackage === 'function') {
-      await new Promise((resolve, reject) => {
-        wx.loadSubpackage({
-          name: 'images',
-          success: resolve,
-          fail: reject
-        });
-      });
-    }
-  } catch (e) {
-    try { console.warn('[subpkg] load images failed', e); } catch (_) {}
+function ensureImagesSubpackageLoaded() {
+  if (state.imagesSubpackageLoaded) return Promise.resolve(true);
+
+  // 浏览器或无 wx 时直接视为已加载
+  if (typeof wx === 'undefined' || !wx.loadSubpackage) {
+    state.imagesSubpackageLoaded = true;
+    return Promise.resolve(true);
   }
+
+  return new Promise(resolve => {
+    wx.loadSubpackage({
+      name: 'images',
+      success() {
+        state.imagesSubpackageLoaded = true;
+        // 预热背景资源，提升首帧命中率
+        try { requestIcon(state.startBgPath); } catch (e) {}
+        resolve(true);
+      },
+      fail(err) {
+        console.warn('loadSubpackage(images) failed:', err);
+        // 失败也不阻塞渲染，使用纯色背景退化
+        state.imagesSubpackageLoaded = false;
+        resolve(false);
+      }
+    });
+  });
 }
 
 // 图片加载（微信/浏览器兼容）
@@ -307,10 +389,11 @@ function applyTriggerActor(items, ball) {
     });
 }
 
-function startDialogue(items, onComplete) {
-  const d = state.dialog;
-  d.active = true;
-  d.idx = 0;
+function startDialogue(items, onComplete, opts) {
+  // 启动对白
+  state.dialog.active = true;
+  state.dialog.idx = 0;
+
   // 统一对话头像：优先使用 FULLBODY_MAP；若传入的是 icons 头像则替换为 fullbody，并规范化路径
   const normalized = Array.isArray(items) ? items.map(it => {
     const name = it && it.name ? String(it.name) : '';
@@ -320,15 +403,27 @@ function startDialogue(items, onComplete) {
     const finalAvatar = safeAssetPath(rawAvatar || (FULLBODY_MAP['悟空'] || 'images/fullbody/wukong.png'));
     return { ...it, avatarSrc: finalAvatar };
   }) : [];
-  d.items = normalized;
-  d.onComplete = (typeof onComplete === 'function') ? onComplete : null; // 新增：结束回调
-  d.choiceRects = null; // 新增：当前对白项的选项按钮区域
-  if (!d.imgCache) d.imgCache = new Map();
-  // 预加载头像（使用规范化后的 d.items）
+  state.dialog.items = normalized;
+
+  // 结束回调
+  state.dialog.onComplete = (typeof onComplete === 'function' ? onComplete : null);
+
+  // 选项按钮区域与面板点击区域重置
+  state.dialog.choiceRects = null;
+  state.dialog.panelRect = null;
+
+  // 阻塞标志（由 opts.blocking 显式控制，未传入则为非阻塞）
+  state.dialog.blocking = !!(opts && opts.blocking);
+
+  // 新增：对白上下文（用于在分支中执行复活等动作）
+  state.dialog.context = (opts && opts.context) || null;
+
+  // 头像预加载（若提供）
+  if (!state.dialog.imgCache) state.dialog.imgCache = new Map();
   (async () => {
-    for (const it of d.items) {
+    for (const it of state.dialog.items) {
       if (it && it.avatarSrc) {
-        try { await loadImageToCache(it.avatarSrc, d.imgCache); } catch (_) {}
+        try { await loadImageToCache(it.avatarSrc, state.dialog.imgCache); } catch (_) {}
       }
     }
   })();
@@ -341,6 +436,10 @@ function advanceDialogue() {
   if (d.idx >= d.items.length) {
     d.active = false;
     d.idx = 0;
+    // 新增：对白结束后自动关闭右上角黄框并清理复活等待
+    state.shareGuideActive = false;
+    state.pendingRevive = null;
+
     const cb = d.onComplete;       // 新增：触发完成回调
     d.onComplete = null;
     if (typeof cb === 'function') cb();
@@ -358,12 +457,14 @@ function drawDialogue() {
   ctx.fillStyle = 'rgba(0,0,0,0.45)';
   ctx.fillRect(0, 0, W, H);
 
-  // 底部对话框
+  // 底部对话框（高度调整为屏幕一半）
   const margin = 12;
   const panelX = margin;
   const panelW = W - margin * 2;
-  const panelH = Math.max(130, Math.min(220, H * 0.28));
+  const panelH = Math.max(160, Math.min(H * 0.50, H - margin * 2)); // 微信竖屏下更易读：半屏
   const panelY = H - panelH - margin;
+  // 新增：记录面板点击区域（屏幕坐标）
+  state.dialog.panelRect = { x: panelX, y: panelY, w: panelW, h: panelH };
 
   drawRoundedRect(ctx, panelX, panelY, panelW, panelH, 12);
   ctx.fillStyle = 'rgba(15, 18, 26, 0.88)';
@@ -379,7 +480,7 @@ function drawDialogue() {
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // 圆形头像（半嵌入面板）
+  // 圆形头像（左右侧半外挂，避免右侧拥挤）
   const side = (item.side === 'right') ? 'right' : 'left';
   // 优先从对话缓存取，兜底从全局头像缓存取
   let img = null;
@@ -404,11 +505,12 @@ function drawDialogue() {
   avD = Math.max(72, Math.round(avD));    // 保底与取整
 
   const avR = avD / 2;
-  const pad = 16;
+  const overlap = Math.max(36, (DIALOG_UI && DIALOG_UI.overlapPx) ? DIALOG_UI.overlapPx : 56); // 横向外挂距离
+  // 将头像水平“半外挂”在面板外缘，避免右侧显示拥挤；垂直略下移避免贴边
   const cx = (side === 'left')
-    ? (panelX + pad + avR)
-    : (panelX + panelW - pad - avR);
-  const cy = panelY;
+    ? Math.max(avR + margin, panelX - overlap + avR)
+    : Math.min(W - avR - margin, panelX + panelW + overlap - avR);
+  const cy = panelY + Math.min(20, Math.round(avR * 0.35)); // 头像稍下移，避免贴边
 
   // 头像绘制（cover 裁剪）
   ctx.save();
@@ -447,20 +549,15 @@ function drawDialogue() {
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  // 面板内文本区域 + 选项（放在面板内部底部一栏）
+  // 面板内文本区域（不受头像影响，居中排版）
   const textPad = 16;
-  const reserved = avD + 12;
-  const leftInset = (side === 'left') ? reserved : 0;
-  const rightInset = (side === 'right') ? reserved : 0;
-
-  const textX = panelX + textPad + leftInset;
-  const textMaxW = panelW - textPad * 2 - leftInset - rightInset;
-  const textY = panelY + textPad;
+  const xCenter = panelX + panelW / 2;
+  const textMaxW = panelW - textPad * 2; // 移除头像左右预留，使用整面板宽度
 
   // 是否存在选项；若有，为选项预留高度（根据按钮数量动态计算）
   const hasChoices = Array.isArray(item.choices) && item.choices.length > 0;
-  let choicesH = 0;           // 面板内按钮区高度（动态计算）
-  let choicesGapTop = 0;      // 正文与按钮区之间的间距
+  let choicesH = 0;
+  let choicesGapTop = 0;
   let measuredChoices = null;
   if (hasChoices) {
     ctx.font = '15px sans-serif';
@@ -478,21 +575,42 @@ function drawDialogue() {
     measuredChoices = { gap, btnH, btns, totalH };
   }
 
-  // 名称
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '18px sans-serif';
+  // 计算正文居中排版（包含名字和多行文本）
   const name = String(item.name || '');
-  ctx.fillText(name, textX, textY + 18);
+  const lineHeight = 22;
+  const footerHintH = hasChoices ? 0 : 20; // 预留底部“点击继续”的高度
 
-  // 多行正文（扣掉按钮区高度）
+  // 先测文本行
+  ctx.font = '15px sans-serif';
+  const lines = wrapTextByWidth(ctx, String(item.text || ''), textMaxW);
+  const linesCount = lines.length;
+
+  // 总文本块高度（名字一行 + 间距 + 正文行）
+  const nameH = name ? 28 : 0;
+  const nameGap = name ? 10 : 0;
+  const textBlockH = nameH + nameGap + linesCount * lineHeight;
+
+  // 可用高度（扣掉上下内边距 + 选项区 + 底部提示）
+  const usableH = panelH - textPad * 2 - (choicesH + choicesGapTop) - footerHintH;
+  const textTop = panelY + textPad + Math.max(0, Math.floor((usableH - textBlockH) / 2));
+
+  // 人名：左对齐到面板内边距，不受头像影响
+  if (name) {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '18px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const nameX = panelX + textPad;
+    ctx.fillText(name, nameX, textTop + 18);
+  }
+
+  // 正文多行（居中）
   ctx.fillStyle = COLORS.text || '#d9e2ef';
   ctx.font = '15px sans-serif';
-  const lineHeight = 22;
-  const usableH = panelH - textPad * 2 - 28 - (choicesH + choicesGapTop);
-  const maxLines = Math.max(0, Math.floor(usableH / lineHeight));
-  const lines = wrapTextByWidth(ctx, String(item.text || ''), textMaxW);
-  for (let i = 0; i < Math.min(maxLines, lines.length); i++) {
-    ctx.fillText(lines[i], textX, textY + 40 + i * lineHeight);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  for (let i = 0; i < linesCount; i++) {
+    ctx.fillText(lines[i], xCenter, textTop + nameH + nameGap + i * lineHeight + 18);
   }
 
   // 底部：继续提示 或 选项
@@ -500,38 +618,38 @@ function drawDialogue() {
   if (!hasChoices) {
     ctx.font = '12px sans-serif';
     ctx.fillStyle = '#9fb4d9';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
     const hint = '点击继续 ▶';
-    const hw = ctx.measureText(hint).width;
-    ctx.fillText(hint, panelX + panelW - textPad - hw, panelY + panelH - textPad);
+    ctx.fillText(hint, panelX + panelW - textPad, panelY + panelH - textPad);
+    // 还原默认对齐
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
   } else {
-    const areaX = textX;
+    const areaX = panelX + textPad;
     const areaW = textMaxW;
     const areaY = panelY + panelH - textPad - choicesH;
 
-    // 竖排按钮：左对齐，逐个向下排列，避免水平溢出
+    // 竖排按钮：居中对齐，逐个向下排列，避免水平溢出
     ctx.font = '15px sans-serif';
-    const gap = measuredChoices ? measuredChoices.gap : 12;
-    const btnH = measuredChoices ? measuredChoices.btnH : 34;
+    const gap = measuredChoices.gap;
+    const btnH = measuredChoices.btnH;
 
     d.choiceRects = [];
     let y = areaY;
-    const btns = measuredChoices ? measuredChoices.btns : item.choices.map(c => {
-      const text = String(c.text || '');
-      const tw = ctx.measureText(text).width;
-      const w = Math.max(80, Math.min(areaW, tw + 28));
-      return { w, h: btnH, text };
-    });
-    btns.forEach((b, i) => {
+    measuredChoices.btns.forEach((b, i) => {
       const bw = b.w;
+      // 居中放置每个按钮
+      const bx = areaX + (areaW - bw) / 2;
 
-      drawRoundedRect(ctx, areaX, y, bw, btnH, 8);
+      drawRoundedRect(ctx, bx, y, bw, btnH, 8);
       ctx.fillStyle = '#2a4a6b';
       ctx.fill();
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#69b1ff88';
       ctx.stroke();
 
-      // 文本（超长自动截断省略）
+      // 按钮文本（居中，自动截断）
       const text = b.text;
       let show = text;
       let tw = ctx.measureText(show).width;
@@ -544,15 +662,18 @@ function drawDialogue() {
         tw = ctx.measureText(show).width;
       }
       ctx.fillStyle = '#eaf4ff';
-      ctx.fillText(show, areaX + (bw - tw) / 2, y + btnH / 2 + 5);
+      ctx.textAlign = 'center';
+      ctx.fillText(show, bx + bw / 2, y + btnH / 2 + 5);
 
-      d.choiceRects.push({ x: areaX, y, w: bw, h: btnH, index: i });
+      d.choiceRects.push({ x: bx, y, w: bw, h: btnH, index: i });
       y += btnH + gap;
     });
 
     // 左下角“请选择”提示（保持在面板内）
     ctx.font = '12px sans-serif';
     ctx.fillStyle = '#9fb4d9';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
     ctx.fillText('请选择', areaX, panelY + panelH - 6);
   }
 
@@ -642,12 +763,14 @@ const PHYS = {
   stopSpeed: 0.03,
   collisionRestitution: 0.98,
   maxPull: 140,      // 拖拽最大长度（像素）
+  enemyMaxSpeed: 50, // 新增：AI 敌人最大速度上限
+  enemyShotPower: 14.5, // 新增：AI 发射初速度（可调低以减速）
   powerK: 1.5,       // 力量转换系数（原先较小，现调大到 2.5）
   damageK: 2.5,       // 伤害与相对速度的换算系数（可调）
   minDamage: 1,
   pairHitCooldownMs: 220, // 同一对碰撞的伤害冷却（避免重复结算）
   healPerSec: 8,
-  nearStopSpeed: 0.06 // 新增：接近静止的阈值（用于放宽“可继续操作/切换”判定）
+  nearStopSpeed: 0.10 // 新：由 0.06 调大到 0.10，让“几乎静止”更宽松
 };
 
 const DEFAULT_BALL_R = 16;
@@ -768,7 +891,9 @@ const RULES = {
   enemyCaveRadiusTiles: 5,       // 出生采样半径（原3 -> 5）
   enemyCavePatrolRadiusTiles: 6, // “归属妖洞”巡逻半径（更大）
   enemySpawnMinSpacing: 34,     // 出生点之间最小间距（像素）
-  enemyCaveSpawnAttempts: 400   // 采样尝试次数上限
+  enemyCaveSpawnAttempts: 400,   // 采样尝试次数上限
+  // 新增：禁用与机关区域相关的 enter_tile 对话（默认启用）
+  disableMechanismDialogs: true
 };
 // 场景元素
 const ARENA = {
@@ -795,13 +920,41 @@ const PRAY = {
 const MAP_SUBDIV = 1;
 // 新增：关卡文件列表（至少6个条目，包含 demo + 5 关）
 const LEVEL_FILES = [
-  'maps/demo.txt',
   'maps/level1.txt',
   'maps/level2.txt',
   'maps/level3.txt',
   'maps/level4.txt',
-  'maps/level5.txt'
+  'maps/level5.txt',
+  'maps/level6.txt', // 原 demo 关，下放为第 6 关
+  'maps/level7.txt',
+  'maps/level8.txt'
 ];
+
+// 进度存储：保存与读取当前关卡索引
+function saveProgressLevelIndex(idx) {
+  try {
+    const n = Number(idx) || 0;
+    if (typeof wx !== 'undefined' && typeof wx.setStorageSync === 'function') {
+      wx.setStorageSync('progress.levelIndex', n);
+    } else if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('progress.levelIndex', String(n));
+    }
+  } catch (_) {}
+}
+function loadProgressLevelIndex() {
+  try {
+    if (typeof wx !== 'undefined' && typeof wx.getStorageSync === 'function') {
+      const v = wx.getStorageSync('progress.levelIndex');
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    } else if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem('progress.levelIndex');
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    }
+  } catch (_) {}
+  return null;
+}
 
 // 新增：按当前关卡文件名加载 dialogs/{basename}.json
 async function loadDialogConfigForCurrentLevel() {
@@ -839,7 +992,22 @@ function tryTriggerDialogArtifactPickup(ball, type) {
         // 动态套用触发者头像/姓名
         const items = applyTriggerActor(t.dialog || [], ball);
 
-        startDialogue(items);
+        // 新增：延迟 + 非阻塞对白逻辑
+        const sp = Math.hypot(ball.vx || 0, ball.vy || 0);
+        if (Array.isArray(items) && items.length) {
+            if (sp > (PHYS.nearStopSpeed || PHYS.stopSpeed)) {
+                // 未接近静止：入队，等该球速度降低后再显示
+                state.pendingDialogs.push({
+                    items,
+                    onComplete: null,
+                    blocking: false,
+                    whenBallId: ball.id
+                });
+            } else {
+                // 已接近静止：立即显示（非阻塞）
+                startDialogue(items, null, { blocking: false });
+            }
+        }
         break; // 只触发一次
     }
 }
@@ -849,6 +1017,31 @@ function checkEnterTileTriggers(ball, rr, cc) {
     const arr = state.dialogConfig && state.dialogConfig.triggers && state.dialogConfig.triggers.enter_tile;
     if (!Array.isArray(arr) || arr.length === 0) return;
 
+    // 新增：工具方法，用于识别机关瓦片与机关区域
+    const mechCodes = new Set(['O', 'R', 'S']); // 门/转盘/开关
+    const isMechanismTile = (r, c) => {
+        const row = state.terrainGrid && state.terrainGrid[r];
+        const code = row && row[c];
+        return mechCodes.has(code);
+    };
+    const rectContainsMechanism = (rect) => {
+        if (!rect || !state.terrainGrid) return false;
+        const r1 = Math.min(rect.r1, rect.r2);
+        const r2 = Math.max(rect.r1, rect.r2);
+        const c1 = Math.min(rect.c1, rect.c2);
+        const c2 = Math.max(rect.c1, rect.c2);
+        for (let r = r1; r <= r2; r++) {
+            for (let c = c1; c <= c2; c++) {
+                if (isMechanismTile(r, c)) return true;
+            }
+        }
+        return false;
+    };
+
+    // 新增：初始化“enter_tile 全局一次”标记集合
+    if (!state.dialogFlags) state.dialogFlags = {};
+    if (!state.dialogFlags.enterTileOnce) state.dialogFlags.enterTileOnce = new Set();
+
     for (const t of arr) {
         // 坐标匹配：支持单点或矩形
         const inRect = t.rect && rr >= Math.min(t.rect.r1, t.rect.r2) && rr <= Math.max(t.rect.r1, t.rect.r2) &&
@@ -856,22 +1049,39 @@ function checkEnterTileTriggers(ball, rr, cc) {
         const inPoint = (typeof t.r === 'number' && typeof t.c === 'number') && (rr === t.r && cc === t.c);
         if (!inRect && !inPoint) continue;
 
-        // 队伍匹配
-        const teamOk =
-            (t.team && t.team === ball.team) ||
-            (!t.team && (t.first_time_any_team ? true : (ball.team === 'player' || ball.team === 'tangseng')));
-        if (!teamOk) continue;
+        // 若是机关区域的触发，且已启用禁用开关，则跳过
+        if (RULES.disableMechanismDialogs) {
+            const mechArea = (t.rect && rectContainsMechanism(t.rect)) ||
+                             (inPoint && isMechanismTile(t.r, t.c));
+            if (mechArea) continue;
+        }
 
-        const key = `enter:${rr},${cc}:${t.team || 'any'}`;
-        if ((t.first_time || t.first_time_any_team) && state.dialogFlags.tileEntered.has(key)) continue;
-        state.dialogFlags.tileEntered.add(key);
+        // 全局唯一 key（按位置，不再区分队伍）
+        const key = inRect
+            ? `enter_rect:${Math.min(t.rect.r1, t.rect.r2)},${Math.min(t.rect.c1, t.rect.c2)}-${Math.max(t.rect.r1, t.rect.r2)},${Math.max(t.rect.c1, t.rect.c2)}`
+            : `enter_point:${t.r},${t.c}`;
+
+        // 已触发过：直接跳过
+        if (state.dialogFlags.enterTileOnce.has(key)) continue;
+
+        // 队伍匹配：若配置限制队伍，则只在匹配时触发第一次；未配置则允许任何队伍触发
+        if (t.team && t.team !== ball.team) continue;
+
+        // 标记为已触发（全局一次）
+        state.dialogFlags.enterTileOnce.add(key);
 
         // 动态套用触发者头像/姓名
         const items = applyTriggerActor(t.dialog || [], ball);
 
         startDialogue(items);
-        break; // 只触发一次
+        break; // 每次移动只触发一个
     }
+}
+
+// 新增：首次碰到机关门或转盘门时触发对白
+function tryTriggerDialogMechanismEncounter(ball, mechType, rr, cc) {
+    // 机关对白已禁用：不再入队或弹出
+    return;
 }
 
 // 目标区域（把唐僧送到这里即胜利）
@@ -879,7 +1089,10 @@ const GOAL = {
   x: ARENA.x + ARENA.w - 120,
   y: ARENA.y + ARENA.h - 80,
   w: 100,
-  h: 60
+  h: 60,
+  // 目标区选择与细分参数（用于从地图 G 单元格中选择最佳位置）
+  minDistanceFromTang: 120,    // 与唐僧的最小距离（像素），无候选时回退为最远
+  tileInsetFrac: 0.20          // 在选定 G 瓦片内部的缩进比例，避免贴边
 };
 
 function goalRect() {
@@ -889,19 +1102,19 @@ function goalRect() {
 
 // 地图字符到地形定义
 const TERRAIN = {
-  '.': { name: 'road',    color: '#0F3D3A', friction: 0.992 }, // 道路 深蓝绿
-  'g': { name: 'grass',   color: '#155E59', friction: 0.990 }, // 草地 稍亮
-  'f': { name: 'forest',  color: '#104C48', friction: 0.988 }, // 森林 深一阶
-  'm': { name: 'mountain',color: '#1F5E67', friction: 0.986 }, // 山地 偏青蓝
-  's': { name: 'shallow', color: '#2BB4B8', friction: 0.985 }, // 浅水 高亮青绿
-  'd': { name: 'deep',    color: '#0F6E72', friction: 0.975 }, // 深水 中深青绿
-  'y': { name: 'cave',    color: '#000000', friction: 0.965 }, // 妖洞 仍保持黑色以突出
-  'w': { name: 'wall',    color: '#1B4F54', friction: 0.992 }, // 墙体 青绿石色
+  '.': { name: 'road',    color: '#4d4736', friction: 0.992 }, // 道路 暖卡其灰
+  'g': { name: 'grass',   color: '#7aa23a', friction: 0.990 }, // 草地 暖橄榄绿
+  'f': { name: 'forest',  color: '#4f7a36', friction: 0.988 }, // 森林 暖深绿
+  'm': { name: 'mountain',color: '#9a8456', friction: 0.986 }, // 山地 暖土棕
+  's': { name: 'shallow', color: '#79c8a0', friction: 0.985 }, // 浅水 暖青绿
+  'd': { name: 'deep',    color: '#3ea184', friction: 0.975 }, // 深水 暖青蓝偏绿
+  'y': { name: 'cave',    color: '#20140e', friction: 0.965 }, // 妖洞 暖深棕（保留暗度）
+  'w': { name: 'wall',    color: '#5b6a4b', friction: 0.992 }, // 墙体 暖石灰绿
   // 新增机关地形
-  'L': { name: 'lava',    color: '#cc3333', friction: 0.985 }, // 地刺熔岩 危险红色
-  'O': { name: 'gate',    color: '#8B4513', friction: 0.992 }, // 机关门 棕色（关闭状态）
-  'S': { name: 'switch',  color: '#FFD700', friction: 0.992 }, // 开关 金色
-  'R': { name: 'rotate',  color: '#8A2BE2', friction: 0.992 }  // 转盘门 紫色
+  'L': { name: 'lava',    color: '#e76f51', friction: 0.985 }, // 地刺熔岩 暖橙红
+  'O': { name: 'gate',    color: '#a97142', friction: 0.992 }, // 机关门 暖木棕
+  'S': { name: 'switch',  color: '#ffc107', friction: 0.992 }, // 开关 暖琥珀
+  'R': { name: 'rotate',  color: '#c06faf', friction: 0.992 }  // 转盘门 暖品红紫
 };
 
 // 地图解析：返回网格与出生点
@@ -923,6 +1136,9 @@ function parseLevelFromText(text) {
       } else if (key === 'tutorial') {
         // 支持 tutorial 元数据：true/false 或 1/0
         meta.tutorial = (val === '1' || /^(true|yes|on)$/i.test(val));
+      } else if (key === 'name') {
+        // 新增：解析地图名，支持 "# name=黑风山" 或 "name=黑风山"
+        meta.name = val;
       }
       continue; // 注释元数据行不进入关卡网格
     }
@@ -1199,12 +1415,18 @@ class Ball {
     this.movedThisTurn = false; // 新增：本回合是否已主动移动
     this.caveHome = opts.caveHome || null; // 归属妖洞（若为敌人）
 
+    // 新增：记录开局出生点坐标（用于复活后传送回原位置附近）
+    this.spawnX = this.x;
+    this.spawnY = this.y;
+
     // 新增：神器属性
     this.artifactType = null;       // ARTIFACTS.types.IMMUNITY | ARTIFACTS.types.LIGHTNING | null
     this.artifactActive = false;    // 是否激活
     this.artifactHits = 0;          // 被攻击计数（达到阈值后释放）
     // 新增：记录上次所在瓦片（行、列），用于“首次进入某瓦片/区域”触发
     this.lastTileRC = null;
+    // 新增：死亡后是否已提供过复活选项（避免重复弹窗）
+    this.reviveOffered = false;
   }
   isMoving() {
     return Math.hypot(this.vx, this.vy) > PHYS.stopSpeed;
@@ -1232,6 +1454,51 @@ class Ball {
         t0: now(),
         life: 600 // 毫秒，持续时间
       });
+
+      // 新增：玩家全部阵亡则提前结束，不进入复活与分享引导
+      const anyAlivePlayer = state.balls.some(b => b.alive && b.team === 'player' && b.selectable);
+      if (!anyAlivePlayer) {
+        state.currentTurn = 'end';
+        state.msg = '失败：我方全部阵亡\n点击任意位置重开';
+        // 清理可能残留的复活提示与分享引导
+        state.pendingDialogs = [];
+        state.pendingRevive = null;
+        state.shareGuideActive = false;
+        return;
+      }
+
+      // 新增：玩家可操作小球死亡 -> 在场面静止后弹复活对白（移除“去分享”按钮，直接启用系统分享引导）
+      if (this.team === 'player' && this.selectable && !this.reviveOffered) {
+        this.reviveOffered = true;
+        const reqAvatar = FULLBODY_MAP[this.name] || FULLBODY_MAP['猪八戒'];
+
+        // 延迟对白（阻塞型）：仅提示，无交互按钮
+        state.pendingDialogs.push({
+          items: [
+            {
+              name: this.name,
+              text: '我……不行了……请动动你万能的手指点开右上角菜单分享游戏，给我续条命吧！要是残忍的关闭了此对话，本关我就帮帮不了忙了。',
+              avatarSrc: reqAvatar,
+              side: 'left',
+              choices: []
+            }
+          ],
+          onComplete: null,
+          blocking: true,
+          whenNearAllStopped: true,
+          // 透传要复活的小球ID（用于分享成功后复活）
+          context: { reviveBallId: this.id }
+        });
+
+        // 开启系统分享菜单，并通过全局分享回调进行复活；同时显示右上角引导提示
+        state.pendingRevive = { ballId: this.id };
+        state.shareGuideActive = true;
+        try {
+          if (typeof wx !== 'undefined' && typeof wx.showShareMenu === 'function') {
+            wx.showShareMenu({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
+          }
+        } catch (_) {}
+      }
     }
   }
 }
@@ -1286,19 +1553,25 @@ const state = {
     idx: 0,
     imgCache: new Map(),
     onComplete: null, // 对话完成回调
-    choiceRects: null // 当前对白项的选项按钮区域，用于命中检测
+    choiceRects: null, // 当前对白项的选项按钮区域，用于命中检测
+    blocking: true,   // 新增：对白是否阻塞输入（默认阻塞）
+    panelRect: null   // 新增：对白面板点击区域（屏幕坐标）
   },
   // 新增：每关对话配置与触发标记
   dialogConfig: null, // 当前关的对话配置（来自 dialogs/{basename}.json）
   dialogFlags: {
     fired: new Set(),       // 触发器已触发标记（如 artifact_pickup 的“首次”）
-    tileEntered: new Set()  // 瓦片进入已触发标记（enter_tile 的“首次”）
+    tileEntered: new Set(), // 瓦片进入已触发标记（enter_tile 的“首次”）
+    mechanismEncountered: new Set(), // 机关首次碰到已触发标记（O/R）
+    mechanismDialogShown: new Set() // 新增：机关对白“只弹一次”标记（按类型）
   },
+  pendingDialogs: [], // 新增：延迟显示的对白队列 [{ items, onComplete, blocking, whenBallId }],
   camera: {
     // 相机初始居中于场地，缩放为默认值（加夹取）
     x: ARENA.x + ARENA.w / 2,
     y: ARENA.y + ARENA.h / 2,
-    zoom: Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomDefault))
+    zoom: Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomDefault)),
+    manualZoom: false
   },
   // 新增：相机对焦保持
   cameraFocus: null,
@@ -1313,9 +1586,26 @@ const state = {
     next: '请提供下一关名'
   },
   overlay: {
-    levelIntro: true,  // 进入第一关时显示开始页
+    levelIntro: false,  // 进入游戏后再通过启动页进入关卡开始页（改为 false）
     levelClear: false  // 通关后显示通关页
   },
+  // 捏合缩放状态与缩放按钮
+  pinch: { active: false, startDist: 0, startZoom: 1 },
+  buttonZoomIn: { x: ARENA.x + ARENA.w - 44, y: ARENA.y + ARENA.h - 112, w: 36, h: 36 },
+  buttonZoomOut: { x: ARENA.x + ARENA.w - 88, y: ARENA.y + ARENA.h - 112, w: 36, h: 36 },
+  // 启动页（微信版登录页）
+  startScreen: true,
+  startAnim: { top: 0, bottom: 0 },
+  buttonStart1p: { x: 0, y: 0, w: 0, h: 0 },
+  buttonStart2p: { x: 0, y: 0, w: 0, h: 0 },
+  buttonStart: { x: 0, y: 0, w: 0, h: 0 },
+  // 新增：images 分包加载状态与启动页背景
+  imagesSubpackageLoaded: false,
+  startBgPath: 'images/start_bg.jpg',
+  // 分享复活上下文与引导提示
+  pendingRevive: null,
+  shareGuideActive: false,
+  menuButtonRect: null, // 新增：系统菜单“···”胶囊位置（屏幕坐标）
   // 新增：关卡进度
   levelIndex: 0,          // 当前关卡索引（对应 LEVEL_FILES）
   levelFile: null,        // 当前关卡文件路径
@@ -1370,29 +1660,43 @@ function resetGame() {
     // 教程模式保持默认关闭；若外部关卡提供元数据将由加载流程设置
   }
 
-  // 基于地图中的 G 单元格计算“出口”矩形（若无 G，保持默认 GOAL）
+  // 基于地图中的 G 单元格计算“出口”矩形（改为选择单个格子，避免跨地形且更小）
   state.goalRect = null;
   if (state.spawns && state.spawns.goalCells && state.spawns.goalCells.length) {
-    let minR = Infinity, minC = Infinity, maxR = -1, maxC = -1;
-    for (const rc of state.spawns.goalCells) {
-      if (rc.r < minR) minR = rc.r;
-      if (rc.c < minC) minC = rc.c;
-      if (rc.r > maxR) maxR = rc.r;
-      if (rc.c > maxC) maxC = rc.c;
-    }
-    // 修正：目标矩形应以 mapX/mapY 为基准，而不是 ARENA.x/y
-    const x0 = state.mapX + minC * state.tileW;
-    const y0 = state.mapY + minR * state.tileH;
-    const w = (maxC - minC + 1) * state.tileW;
-    const h = (maxR - minR + 1) * state.tileH;
+    const tangCtr = (state.spawns.tang ? tileCenter(state.spawns.tang) : null);
+    const candidates = state.spawns.goalCells.map(rc => ({ rc, ctr: tileCenter(rc) }));
+    const minDist = (GOAL.minDistanceFromTang ?? 120);
 
-    // 让出口矩形在对应格子内略微内缩，避免贴边难以入内
-    const shrink = 0.12;
+    // 先找满足最小距离的候选（与唐僧保持距离）
+    let best = null;
+    let bestDist = -Infinity;
+    for (const cand of candidates) {
+      const d = tangCtr ? Math.hypot(cand.ctr.x - tangCtr.x, cand.ctr.y - tangCtr.y) : 0;
+      if (d >= minDist && d > bestDist) {
+        bestDist = d;
+        best = cand;
+      }
+    }
+    // 若没有满足最小距离的，则退化为“与唐僧最远”的那个
+    if (!best) {
+      for (const cand of candidates) {
+        const d = tangCtr ? Math.hypot(cand.ctr.x - tangCtr.x, cand.ctr.y - tangCtr.y) : 0;
+        if (d > bestDist) {
+          bestDist = d;
+          best = cand;
+        }
+      }
+    }
+
+    // 在所选格子内部画一个更小的出口矩形，避免跨地形
+    const inset = (GOAL.tileInsetFrac ?? 0.20);
+    const x0 = state.mapX + best.rc.c * state.tileW;
+    const y0 = state.mapY + best.rc.r * state.tileH;
     state.goalRect = {
-      x: x0 + w * shrink,
-      y: y0 + h * shrink,
-      w: w * (1 - 2 * shrink),
-      h: h * (1 - 2 * shrink)
+      x: x0 + state.tileW * inset,
+      y: y0 + state.tileH * inset,
+      w: state.tileW * (1 - 2 * inset),
+      h: state.tileH * (1 - 2 * inset)
     };
   }
 
@@ -1440,22 +1744,42 @@ function resetGame() {
   });
   state.balls.push(ts);
 
-  // 设定治疗井（使用预设列表）
-  // 修正：泉水位置做一次“安全点校正”，避免生成在墙体(w)内
-  state.healWells = HEAL_WELLS.map(w => {
-    const safe = spawnSafePosition(w.x, w.y, w.r);
-    return { x: safe.x, y: safe.y, r: w.r };
-  });
+  // 设定治疗井：优先使用地图 H 标记，否则使用预设或随机生成（均做安全点校正）
+  if (state.spawns && Array.isArray(state.spawns.wells) && state.spawns.wells.length > 0) {
+    state.healWells = state.spawns.wells.map(rc => {
+      const p = tileCenter(rc);
+      const safe = spawnSafePosition(p.x, p.y, 22);
+      return { x: safe.x, y: safe.y, r: 22 };
+    });
+  } else {
+    const preset = HEAL_WELLS;
+    const list = (preset && preset.length > 0) ? preset : generateRandomHealWells(3);
+    state.healWells = list.map(w => {
+      const safe = spawnSafePosition(w.x, w.y, w.r);
+      return { x: safe.x, y: safe.y, r: w.r };
+    });
+  }
 
-  // 新增：初始化神器（免疫、闪电）在安全位置
+  // 初始化神器均匀分布（四象限），避开出口区域
   state.artifacts = [];
   {
-    const p1 = spawnSafePosition(ARENA.x + 140, ARENA.y + 140, ARTIFACTS.radius);
-    state.artifacts.push(new Artifact(ARTIFACTS.types.IMMUNITY, p1.x, p1.y));
-  }
-  {
-    const p2 = spawnSafePosition(ARENA.x + ARENA.w - 220, ARENA.y + ARENA.h - 140, ARTIFACTS.radius);
-    state.artifacts.push(new Artifact(ARTIFACTS.types.LIGHTNING, p2.x, p2.y));
+    const quadrants = [
+      { x: ARENA.x + ARENA.w * 0.25, y: ARENA.y + ARENA.h * 0.30 },
+      { x: ARENA.x + ARENA.w * 0.75, y: ARENA.y + ARENA.h * 0.30 },
+      { x: ARENA.x + ARENA.w * 0.25, y: ARENA.y + ARENA.h * 0.70 },
+      { x: ARENA.x + ARENA.w * 0.75, y: ARENA.y + ARENA.h * 0.70 },
+    ];
+    const G = goalRect();
+    const types = [ARTIFACTS.types.IMMUNITY, ARTIFACTS.types.LIGHTNING];
+    const centers = [];
+    for (const q of quadrants) {
+      const p = spawnSafePosition(q.x, q.y, ARTIFACTS.radius);
+      if (!inRect(p.x, p.y, G)) centers.push(p);
+    }
+    centers.forEach((p, i) => {
+      const type = types[i % types.length];
+      state.artifacts.push(new Artifact(type, p.x, p.y));
+    });
   }
 
   // 敌人数量：一般为我方的 1.5~3 倍；若地图 E 点更多，则至少等于地图数量
@@ -1479,6 +1803,11 @@ function resetGame() {
   const enemySpawnPositions = [];
   const minSpacing = (RULES.enemySpawnMinSpacing != null ? RULES.enemySpawnMinSpacing : 34);
   const attemptsMax = (RULES.enemyCaveSpawnAttempts != null ? RULES.enemyCaveSpawnAttempts : 400);
+
+  // 新增：敌人与已存在球体（玩家/唐僧）避让校验，避免重叠遮挡
+  const isFarFromBalls = (pos, enemyR = 18, margin = 2) => {
+    return state.balls.every(b => Math.hypot(b.x - pos.x, b.y - pos.y) >= (b.r + enemyR + margin));
+  };
 
   // 收集妖洞(y)单元格
   const yCells = [];
@@ -1504,10 +1833,11 @@ function resetGame() {
         x: x0 + Math.random() * state.tileW,
         y: y0 + Math.random() * state.tileH
       };
-      // 不落在目标区，且与已有出生点保持最小间距
+      // 不落在目标区，且与已有出生点保持最小间距（并避让现有球体）
       if (inRect(pos.x, pos.y, G)) continue;
-      const ok = enemySpawnPositions.every(p => Math.hypot(p.x - pos.x, p.y - pos.y) >= minSpacing);
-      if (ok) enemySpawnPositions.push(pos);
+      const okEnemy = enemySpawnPositions.every(p => Math.hypot(p.x - pos.x, p.y - pos.y) >= minSpacing);
+      const okPlayers = isFarFromBalls(pos, 18);
+      if (okEnemy && okPlayers) enemySpawnPositions.push(pos);
     }
   }
 
@@ -1516,29 +1846,35 @@ function resetGame() {
     for (const rc of mapEnemySpawns) {
       const pos = tileCenter(rc);
       if (inRect(pos.x, pos.y, G)) continue;
-      const ok = enemySpawnPositions.every(p => Math.hypot(p.x - pos.x, p.y - pos.y) >= minSpacing);
-      if (ok) {
+      const okEnemy = enemySpawnPositions.every(p => Math.hypot(p.x - pos.x, p.y - pos.y) >= minSpacing);
+      const okPlayers = isFarFromBalls(pos, 18);
+      if (okEnemy && okPlayers) {
         enemySpawnPositions.push(pos);
         if (enemySpawnPositions.length >= desiredCount) break;
       }
     }
   }
 
-  // 3) 兜底：在右半场随机分布，尽量分散
-  if (enemySpawnPositions.length < desiredCount) {
+  // 3) 兜底：若无妖洞（y）可用的出生区，则在整张地图内均匀采样（避开边界与目标区）
+  if (enemySpawnPositions.length < desiredCount && yCells.length === 0) {
     let attempts = 0;
     while (enemySpawnPositions.length < desiredCount && attempts < attemptsMax) {
       attempts++;
-      const x = ARENA.x + ARENA.w * (0.55 + Math.random() * 0.45);
+      // 均匀取样：整张 ARENA 15%~85% 范围，避开上下边缘
+      const x = ARENA.x + ARENA.w * (0.15 + Math.random() * 0.70);
       const y = ARENA.y + 40 + Math.random() * (ARENA.h - 80);
       const pos = { x, y };
+      // 避开出口区
+      const G = goalRect();
       if (inRect(pos.x, pos.y, G)) continue;
-      const ok = enemySpawnPositions.every(p => Math.hypot(p.x - pos.x, p.y - pos.y) >= minSpacing);
-      if (ok) enemySpawnPositions.push(pos);
+      // 最小间距去重 + 避让现有球体
+      const okEnemy = enemySpawnPositions.every(p => Math.hypot(p.x - pos.x, p.y - pos.y) >= minSpacing);
+      const okPlayers = isFarFromBalls(pos, 18);
+      if (okEnemy && okPlayers) enemySpawnPositions.push(pos);
     }
   }
 
-  // 生成敌人（反击比例随 clears 增长），并绑定“妖洞归属区域”
+  // 生成敌人（反击比例随 clears 增长），并绑定“归属妖洞区域”
   const retaliateRatioCap = (RULES.enemyRetaliateRatioCap != null ? RULES.enemyRetaliateRatioCap : 0.95);
   const retaliateRatio = Math.min(
     RULES.enemyRetaliateRatio + clears * RULES.enemyRetaliateRatioPerClear,
@@ -1565,8 +1901,12 @@ function resetGame() {
   for (let i = 0; i < desiredCount; i++) {
     // 敌人位置也做一次“安全点校正”，避免嵌墙
     const raw = enemySpawnPositions[i];
+    if (!raw) break; // 采样不足则停止
     const safe = spawnSafePosition(raw.x, raw.y, 18);
     const pos = { x: safe.x, y: safe.y };
+
+    // 新增：最终与现有球体的避让校验（防止校正后又贴近玩家）
+    if (!isFarFromBalls(pos, 18)) continue;
 
     // 计算该敌人的“归属妖洞”中心：优先最近的 y 地形，其次最近的 E，最后无
     const yCenters = yCells.map(rc => tileCenter(rc));
@@ -1676,14 +2016,27 @@ function collideBallWithSolidTiles(b) {
   const minRow = Math.max(0, Math.floor((b.y - r - state.mapY) / state.tileH));
   const maxRow = Math.min(state.rows - 1, Math.floor((b.y + r - state.mapY) / state.tileH));
 
-  // 对可能重叠的固体瓦片（墙/关闭的机关门/关闭的转盘门）逐一分离（可多次小步修正，降低穿透）
+  // 对可能重叠的固体瓦片逐一分离（可多次小步修正，降低穿透）
   for (let pass = 0; pass < 2; pass++) {
     let corrected = false;
     for (let rr = minRow; rr <= maxRow; rr++) {
       for (let cc = minCol; cc <= maxCol; cc++) {
         const ch = state.terrainGrid[rr][cc];
 
-        // 判定该瓦片是否为“固体”（墙 or 关闭的门/转盘门）
+        // 旋转门关闭时使用条形碰撞，打开时跳过
+        if (ch === 'R') {
+          const key = `${rr},${cc}`;
+          const doorState = (state.mechanisms && state.mechanisms.rotateDoors) ? state.mechanisms.rotateDoors.get(key) : null;
+          const closed = !(doorState && doorState.open);
+          if (closed) {
+            if (collideBallWithRotateDoor(b, rr, cc)) {
+              corrected = true;
+            }
+          }
+          continue;
+        }
+
+        // 判定该瓦片是否为“固体”（墙 or 关闭的门）
         let solid = false;
         if (ch === 'w') {
           solid = true;
@@ -1691,10 +2044,6 @@ function collideBallWithSolidTiles(b) {
           const key = `${rr},${cc}`;
           const gateState = (state.mechanisms && state.mechanisms.gates) ? state.mechanisms.gates.get(key) : null;
           solid = !(gateState && gateState.open);
-        } else if (ch === 'R') {
-          const key = `${rr},${cc}`;
-          const doorState = (state.mechanisms && state.mechanisms.rotateDoors) ? state.mechanisms.rotateDoors.get(key) : null;
-          solid = !(doorState && doorState.open);
         }
         if (!solid) continue;
 
@@ -1788,6 +2137,73 @@ function isSolidAtPixel(x, y) {
   const cc = Math.floor((x - state.mapX) / state.tileW);
   const rr = Math.floor((y - state.mapY) / state.tileH);
   return isSolidTile(rr, cc);
+}
+
+// 新增：旋转门角度工具函数（与绘制层一致）
+function getRotateDoorAngle(rr, cc) {
+  return (now() * 0.008 + rr * 0.4 + cc * 0.6) % (Math.PI * 2);
+}
+
+// 新增：旋转门关闭时的条形碰撞分离（圆-旋转矩形）
+function collideBallWithRotateDoor(b, rr, cc) {
+  const cx = state.mapX + cc * state.tileW + state.tileW / 2;
+  const cy = state.mapY + rr * state.tileH + state.tileH / 2;
+  const ang = getRotateDoorAngle(rr, cc);
+  const cos = Math.cos(ang), sin = Math.sin(ang);
+
+  const lx = (b.x - cx) * cos + (b.y - cy) * sin;
+  const ly = -(b.x - cx) * sin + (b.y - cy) * cos;
+
+  const halfW = Math.min(state.tileW, state.tileH) * 0.68 / 2;
+  const halfH = Math.min(state.tileW, state.tileH) * 0.18 / 2;
+
+  let corrected = false;
+
+  if (Math.abs(lx) <= halfW && Math.abs(ly) <= halfH) {
+    const overlapX = halfW - Math.abs(lx);
+    const overlapY = halfH - Math.abs(ly);
+    let nxn, nyn, push;
+    if (overlapX < overlapY) {
+      nxn = (lx >= 0) ? 1 : -1; nyn = 0; push = overlapX + b.r;
+    } else {
+      nxn = 0; nyn = (ly >= 0) ? 1 : -1; push = overlapY + b.r;
+    }
+    const nxw = nxn * cos - nyn * sin;
+    const nyw = nxn * sin + nyn * cos;
+    b.x += nxw * push;
+    b.y += nyw * push;
+    const vn = b.vx * nxw + b.vy * nyw;
+    if (vn < 0) {
+      const e = PHYS.wallBounce;
+      b.vx -= (1 + e) * vn * nxw;
+      b.vy -= (1 + e) * vn * nyw;
+    }
+    corrected = true;
+  } else {
+    const cxp = Math.max(-halfW, Math.min(lx, halfW));
+    const cyp = Math.max(-halfH, Math.min(ly, halfH));
+    const dx = lx - cxp;
+    const dy = ly - cyp;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist < b.r) {
+      const nxn = dx / (dist || 1e-6);
+      const nyn = dy / (dist || 1e-6);
+      const nxw = nxn * cos - nyn * sin;
+      const nyw = nxn * sin + nyn * cos;
+      const push = b.r - dist;
+      b.x += nxw * push;
+      b.y += nyw * push;
+      const vn = b.vx * nxw + b.vy * nyw;
+      if (vn < 0) {
+        const e = PHYS.wallBounce;
+        b.vx -= (1 + e) * vn * nxw;
+        b.vy -= (1 + e) * vn * nyw;
+      }
+      corrected = true;
+    }
+  }
+
+  return corrected;
 }
 
 // 新增：将给定半径的球的出生点“吸附”到安全位置
@@ -1913,22 +2329,22 @@ function applyHitDamage(a, b, relSpeed, col) {
       dmgEff = Math.min(dmgEff, cap);
     }
 
-    // 新增：神器处理（仅当“防守方”持有神器时生效；不再触发掉落）
+    // 神器处理（仅当“防守方”持有神器时生效；不再触发掉落）
     let skipDefenderDamage = false;
     if (defender.artifactActive && defender.artifactType) {
       defender.artifactHits = (defender.artifactHits || 0) + 1;
 
-      // 免疫神器：免疫本次伤害并按倍数反弹给攻击者
+      // 金光罩：不再免疫自身伤害，只进行反弹；自身仍结算伤害
       if (defender.artifactType === ARTIFACTS.types.IMMUNITY) {
-        skipDefenderDamage = true;
         const reflect = Math.round(dmgEff * ARTIFACTS.reflectDamageMultiplier);
         attacker.damage(Math.max(PHYS.minDamage, reflect));
+        // 注意：不设置 skipDefenderDamage
       }
 
       // 注意：不再进行任何“掉落/释放”处理
     }
 
-    // 正常承伤（若未被免疫）
+    // 正常承伤（即使有金光罩也会掉血）
     if (!skipDefenderDamage) {
       defender.damage(dmgEff);
 
@@ -1959,18 +2375,20 @@ function applyHitDamage(a, b, relSpeed, col) {
     dmgEff = Math.min(dmgEff, cap);
   }
 
-  // 新增：神器处理（回退分支同样适用；不掉落）
+  // 神器处理（回退分支同样适用；不掉落）
   let skipDefenderDamage = false;
   if (defender.artifactActive && defender.artifactType) {
     defender.artifactHits = (defender.artifactHits || 0) + 1;
 
+    // 金光罩：只反弹，不免疫自身伤害
     if (defender.artifactType === ARTIFACTS.types.IMMUNITY) {
-      skipDefenderDamage = true;
       const reflect = Math.round(dmgEff * ARTIFACTS.reflectDamageMultiplier);
       attacker.damage(Math.max(PHYS.minDamage, reflect));
+      // 注意：不设置 skipDefenderDamage
     }
   }
 
+  // 正常承伤（即使有金光罩也会掉血）
   if (!skipDefenderDamage) {
     defender.damage(dmgEff);
 
@@ -1990,6 +2408,11 @@ function applyHitDamage(a, b, relSpeed, col) {
 function update(dt) {
   state.inAction = false;
 
+  // 启动页显示时不更新游戏逻辑
+  if (state.startScreen) {
+    return;
+  }
+
   // 速度积分 & 摩擦
   for (const b of state.balls) {
     if (!b.alive) continue;
@@ -2005,6 +2428,17 @@ function update(dt) {
     collideBallWithSolidTiles(b);
 
     wallBounce(b);
+
+    // 敌方速度上限夹取
+    if (b.team === 'enemy') {
+      const s = Math.hypot(b.vx, b.vy);
+      const cap = PHYS.enemyMaxSpeed;
+      if (s > cap) {
+        const k = cap / s;
+        b.vx *= k;
+        b.vy *= k;
+      }
+    }
 
     // 新增：低速截断，避免长时间滑行
     const sp = Math.hypot(b.vx, b.vy);
@@ -2055,13 +2489,17 @@ function update(dt) {
     for (const af of state.artifacts) {
       af.update(dt);
     }
-    // 拾取检测：加入“闪电神器仅允许玩家可操作棋子拾取”的限制
+    // 拾取检测
     for (const af of state.artifacts) {
       if (af.collected) continue;
       for (const b of state.balls) {
         if (!b.alive) continue;
         if (af.checkPickup(b)) {
-          // 限制：闪电神器仅允许玩家可操作的棋子拾取；唐僧不可拾取
+          // 敌方不可拾取任何神器
+          if (b.team === 'enemy') {
+            continue;
+          }
+          // 闪电神器仅允许玩家可操作棋子拾取
           if (af.type === ARTIFACTS.types.LIGHTNING) {
             if (!(b.team === 'player' && b.selectable)) {
               continue;
@@ -2071,7 +2509,6 @@ function update(dt) {
           b.artifactType = af.type;
           b.artifactActive = true;
           b.artifactHits = 0;
-          // 可选：拾取闪光特效（复用现有效果系统的话可在此加入）
           tryTriggerDialogArtifactPickup(b, af.type);
           break;
         }
@@ -2091,11 +2528,40 @@ function update(dt) {
     }
   }
 
+  // 在速度积分与碰撞处理之后，处理“延迟对白队列”
+  if (Array.isArray(state.pendingDialogs) && state.pendingDialogs.length) {
+    // 移除所有机关对白（tag 以 'mech:' 开头）
+    state.pendingDialogs = state.pendingDialogs.filter(pd => !(pd.tag && pd.tag.startsWith('mech:')));
+
+    const hasActiveBlocking = !!(state.dialog && state.dialog.active && state.dialog.blocking);
+    if (!hasActiveBlocking) {
+      const idx = state.pendingDialogs.findIndex(pd => {
+        // 新增：当场面近乎静止时弹出
+        if (pd.whenNearAllStopped) {
+          return nearAllStopped();
+        }
+        // 原逻辑：等待某球接近静止
+        const b = state.balls.find(x => x.id === pd.whenBallId && x.alive);
+        if (!b) return false;
+        const threshold = (PHYS.nearStopSpeed || PHYS.stopSpeed);
+        return Math.hypot(b.vx, b.vy) <= threshold;
+      });
+      if (idx >= 0) {
+        const pd = state.pendingDialogs.splice(idx, 1)[0];
+        startDialogue(pd.items, pd.onComplete || null, {
+          blocking: pd.blocking === false ? false : true,
+          // 新增：对白上下文透传
+          context: pd.context || null
+        });
+      }
+    }
+  }
+
   // 新：相机跟随当前回合还能动的球（加入对焦保持）
   {
-    // 对话期间：固定观看全局视图（地图中心、全局缩放）
-    if (state.dialog && state.dialog.active) {
-      const targetZoom = clamp(CAMERA.zoomGlobal, CAMERA.zoomMin, CAMERA.zoomMax);
+    // 阻塞型对白期间：固定观看全局视图（地图中心、全局缩放）
+    if (state.dialog && state.dialog.active && state.dialog.blocking) {
+      const targetZoom = state.camera.manualZoom ? state.camera.zoom : clamp(CAMERA.zoomGlobal, CAMERA.zoomMin, CAMERA.zoomMax);
       const s = 1 - Math.pow(1 - CAMERA.followLerp, dt * 60);
 
       const R = getMapBounds();
@@ -2125,10 +2591,12 @@ function update(dt) {
         const focused = state.balls.find(b => b.id === state.cameraFocus.ballId && b.alive);
         if (focused) {
           targetBall = focused;
-          // 若还在动，刷新保持时间，避免刚停就切
+          // 改动：速度高于“近停阈值”才刷新保持；跌破阈值立即释放对焦，便于切到下一个可动球
           const sp = Math.hypot(focused.vx, focused.vy);
-          if (sp > PHYS.stopSpeed) {
+          if (sp > PHYS.nearStopSpeed) {
             state.cameraFocus.until = nowMs + (CAMERA.holdMs || 800);
+          } else {
+            state.cameraFocus = null; // 释放，允许相机选择下一个可动球
           }
         } else {
           state.cameraFocus = null; // 失效
@@ -2162,7 +2630,7 @@ function update(dt) {
       const targetX = targetBall ? targetBall.x : state.camera.x;
       const targetY = targetBall ? targetBall.y : state.camera.y;
 
-      const targetZoom = clamp(
+      const targetZoom = state.camera.manualZoom ? state.camera.zoom : clamp(
         state.inAction ? CAMERA.zoomDuringAction : CAMERA.zoomDefault,
         CAMERA.zoomMin, CAMERA.zoomMax
       );
@@ -2215,6 +2683,16 @@ function update(dt) {
     state.overlay.levelClear = true;
     state.msg = `胜利：护送唐僧成功！\n（已通关 ${state.clears} 次）`;
   }
+
+  // 新增：若玩家回合且所有可动棋子都已行动，且场面近乎静止，则自动结束玩家回合（无阻塞对白时）
+  if (state.currentTurn === 'player') {
+    const movable = state.balls.filter(b => b.alive && b.team === 'player' && b.selectable);
+    const allMoved = movable.every(b => b.movedThisTurn);
+    const dialogActive = !!(state.dialog && state.dialog.active && state.dialog.blocking);
+    if (allMoved && nearAllStopped() && !state.dragging && !dialogActive) {
+      startTurn('ai');
+    }
+  }
 }
 
 // 绘制辅助：关卡覆盖层绘制
@@ -2254,8 +2732,93 @@ function drawLevelOverlay(title, subtitle, prompt = '点击任意位置继续') 
   ctx.restore();
 }
 
+// 顶层：新增一个简洁的启动页绘制函数
+function drawStartScreen() {
+  ctx.save();
+
+  // 背景：images 分包加载后再取图；未加载时走纯色回退
+  const src = state.startBgPath || 'images/start_bg.jpg';
+  let bg = null;
+  if (state.imagesSubpackageLoaded) {
+    // 触发一次懒加载（若未缓存）
+    requestIcon(src);
+    bg = ICON_CACHE.get(src);
+  }
+  if (bg && (bg.width || bg.naturalWidth)) {
+    const iw = bg.width || bg.naturalWidth;
+    const ih = bg.height || bg.naturalHeight;
+    const scale = Math.max(W / iw, H / ih); // cover
+    const dw = Math.floor(iw * scale);
+    const dh = Math.floor(ih * scale);
+    const dx = Math.floor((W - dw) / 2);
+    const dy = Math.floor((H - dh) / 2);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bg, dx, dy, dw, dh);
+    // 轻微暗化提高文字可读性
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(0, 0, W, H);
+  } else {
+    ctx.fillStyle = '#0c1e33';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // 标题与按钮：强化“进入游戏”按钮样式
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.font = '700 44px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial';
+  ctx.fillText('快救师傅', Math.floor(W / 2), 100);
+
+  // 显眼按钮：更大尺寸 + 渐变填充 + 发光阴影 + 白色描边
+  const btnW = Math.min(320, Math.floor(W * 0.65));
+  const btnH = 56;
+  const btnX = Math.floor((W - btnW) / 2);
+  // 改为靠屏幕底部，但不贴边（保留安全边距 24px）
+  const safeBottom = 54;
+  const btnY = Math.max(0, Math.floor(H - safeBottom - btnH));
+  state.buttonStart = { x: btnX, y: btnY, w: btnW, h: btnH };
+
+  const nowMs = now();
+  const pulse = 0.6 + 0.4 * Math.sin(nowMs / 450); // 呼吸式阴影强度
+
+  // 渐变填充（暖色系，显眼）
+  const grad = ctx.createLinearGradient(btnX, btnY, btnX, btnY + btnH);
+  grad.addColorStop(0, '#ffd34d'); // 顶部亮
+  grad.addColorStop(1, '#ff8a00'); // 底部暖
+
+  // 阴影
+  ctx.shadowColor = 'rgba(255,140,0,' + (0.45 * pulse).toFixed(2) + ')';
+  ctx.shadowBlur = 20 * pulse;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.floor(2 * pulse);
+
+  // 绘制按钮
+  drawRoundedRect(ctx, btnX, btnY, btnW, btnH, 10);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // 外描边（提亮边缘）
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.stroke();
+
+  // 文字（加粗、居中）
+  ctx.fillStyle = (COLORS && COLORS.uiButtonText) ? COLORS.uiButtonText : '#ffffff';
+  ctx.textBaseline = 'middle';
+  ctx.font = '700 20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial';
+  ctx.fillText('进入游戏', btnX + btnW / 2, btnY + btnH / 2);
+
+  ctx.restore();
+}
+
 // 绘制
 function draw() {
+  if (state.startScreen) {
+    drawStartScreen();
+    return;
+  }
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, W, H);
 
@@ -2716,6 +3279,8 @@ function draw() {
 
   // UI：回合信息面板（左上角，不受相机影响）
   ctx.font = '14px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
   const roundNum = Math.max(1, state.playerTurnCount || 1);
   const whoText = (state.currentTurn === 'player') ? '玩家回合' :
                   (state.currentTurn === 'ai') ? '敌方回合' : '游戏结束';
@@ -2734,42 +3299,150 @@ function draw() {
   ctx.fillStyle = '#e2e8f0';
   ctx.fillText(infoText, panelX + 8, panelY + 18);
 
-  // 结束回合按钮（仅玩家回合显示）
-  if (state.currentTurn === 'player') {
-    const btn = state.buttonEnd;
-    ctx.fillStyle = COLORS.uiButton;
-    ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
-    ctx.strokeStyle = '#94a3b8';
-    ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
-    ctx.fillStyle = COLORS.uiButtonText;
-    const t = '结束回合';
-    const endTw = ctx.measureText(t).width; // 修复：避免与下方重复声明
-    ctx.fillText(t, btn.x + (btn.w - endTw) / 2, btn.y + 26);
-    // 提示（若有球在动则按钮不可用）
-    if (state.inAction) {
-      ctx.fillStyle = '#f8a';
-      ctx.font = '12px sans-serif';
-      // 底部时把提示画在按钮上方，避免出屏
-      const tipBelowY = btn.y + btn.h + 16;
-      const tipY = (tipBelowY > H - 8) ? (btn.y - 8) : tipBelowY;
-      ctx.fillText('等待停止后可操作', btn.x - 6, tipY);
+  // 右上角系统菜单引导（可选 UI 提示）
+  if (state.shareGuideActive && !state.startScreen && state.currentTurn !== 'end') {
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    const boxW = 172, boxH = 40, padX = 12, padY = 12;
+    const x = W - boxW - padX;
+    const y = padY;
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('点击右上角 ··· 分享', x + 10, y + boxH / 2 + 1);
+    ctx.restore();
+
+    // 闪烁边框：仅在没有对白时在此处绘制；若有对白，改为放到最顶层绘制
+    if (!state.dialog.active) {
+      if (state.menuButtonRect) {
+        const { x, y, w, h, r } = state.menuButtonRect;
+        const t = Date.now();
+        const pulse = 0.6 + 0.4 * Math.abs(Math.sin(t / 300));
+        ctx.save();
+        ctx.lineWidth = 3 + 2 * pulse;
+        ctx.strokeStyle = `rgba(255,215,0,${(0.6 + 0.4 * pulse).toFixed(2)})`;
+        drawRoundedRect(ctx, x, y, w, h, r);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const margin = 12;
+        const rectW = 92, rectH = 36;
+        const bx = W - margin - rectW;
+        const by = margin;
+        const t = Date.now();
+        const pulse = 0.6 + 0.4 * Math.abs(Math.sin(t / 300));
+        ctx.save();
+        ctx.lineWidth = 3 + 2 * pulse;
+        ctx.strokeStyle = `rgba(255,215,0,${(0.6 + 0.4 * pulse).toFixed(2)})`;
+        drawRoundedRect(ctx, bx, by, rectW, rectH, 18);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // 顶部右侧：请菩萨 / 结束回合（仅在“可操作且有下一颗可动球”时显示）
+  const showActionButtons =
+    state.currentTurn === 'player' &&
+    !state.dragging &&
+    !state.inAction &&
+    !(state.dialog && state.dialog.active) &&
+    state.balls.some(b => b.alive && b.team === 'player' && !b.movedThisTurn);
+
+  if (showActionButtons) {
+    const topMargin = 64;
+    const rightMargin = 12;
+    const gap = 8;
+
+    // 缩小按钮尺寸
+    state.buttonEnd.w = 88;
+    state.buttonEnd.h = 32;
+    state.buttonPray.w = 84;
+    state.buttonPray.h = 32;
+
+    // 右上对齐（靠右不变，向下移动）
+    state.buttonEnd.x = W - rightMargin - state.buttonEnd.w;
+    state.buttonEnd.y = topMargin;
+
+    state.buttonPray.x = state.buttonEnd.x - gap - state.buttonPray.w;
+    state.buttonPray.y = topMargin;
+
+    // 绘制“结束回合”按钮
+    {
+      const btn = state.buttonEnd;
+      ctx.save();
+      ctx.fillStyle = COLORS.uiButton;
+      ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.fillStyle = COLORS.uiButtonText;
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('结束回合', btn.x + btn.w / 2, btn.y + btn.h / 2);
+      ctx.restore();
     }
 
-    // 新增：请菩萨按钮
-    const pbtn = state.buttonPray;
-    const disabled = state.inAction || (state.dialog && state.dialog.active);
-    ctx.save();
-    ctx.fillStyle = disabled ? 'rgba(31,59,91,0.5)' : COLORS.uiButton;
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 2;
-    ctx.fillRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
-    ctx.strokeRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
-    ctx.fillStyle = COLORS.uiButtonText;
-    ctx.font = '16px sans-serif';
-    const pt = '请菩萨';
-    const prayTw = ctx.measureText(pt).width; // 修复：使用不同变量名
-    ctx.fillText(pt, pbtn.x + (pbtn.w - prayTw) / 2, pbtn.y + pbtn.h / 2 + 6);
-    ctx.restore();
+    // 绘制“请菩萨”按钮
+    {
+      const pbtn = state.buttonPray;
+      ctx.save();
+      ctx.fillStyle = COLORS.uiButton;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1;
+      ctx.fillRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
+      ctx.strokeRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
+      ctx.fillStyle = COLORS.uiButtonText;
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('请菩萨', pbtn.x + pbtn.w / 2, pbtn.y + pbtn.h / 2);
+      ctx.restore();
+    }
+  }
+
+  // 缩放按钮（UI层，始终可用）
+  if (!state.startScreen) {
+    // 底部右侧：缩放按钮位置（与现有底部按钮同一侧）
+    const margin = 12;
+    const btn = { w: 40, h: 40 };
+    const baseY = H - margin - btn.h;          // 紧贴底部
+    const rightX = W - margin - btn.w;
+
+    state.buttonZoomIn = { x: rightX, y: baseY, w: btn.w, h: btn.h };
+    state.buttonZoomOut = { x: rightX - (btn.w + 8), y: baseY, w: btn.w, h: btn.h };
+
+    // 绘制按钮（与现有 UI 同一风格）
+    const fillBtn = (COLORS && COLORS.uiButton) ? COLORS.uiButton : '#1f3b5b';
+    const textBtn = (COLORS && COLORS.uiButtonText) ? COLORS.uiButtonText : '#ffffff';
+
+    // − 按钮
+    ctx.fillStyle = fillBtn;
+    drawRoundedRect(ctx, state.buttonZoomOut.x, state.buttonZoomOut.y, btn.w, btn.h, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.stroke();
+    ctx.fillStyle = textBtn;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial';
+    ctx.fillText('−', state.buttonZoomOut.x + btn.w / 2, state.buttonZoomOut.y + btn.h / 2);
+
+    // + 按钮
+    ctx.fillStyle = fillBtn;
+    drawRoundedRect(ctx, state.buttonZoomIn.x, state.buttonZoomIn.y, btn.w, btn.h, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.stroke();
+    ctx.fillStyle = textBtn;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial';
+    ctx.fillText('+', state.buttonZoomIn.x + btn.w / 2, state.buttonZoomIn.y + btn.h / 2);
   }
 
   // 玩家回合开始时的“剩余回合数”短时提示
@@ -2833,9 +3506,9 @@ function draw() {
   // 结束提示（置于最上层UI）
   if (state.currentTurn === 'end') {
     if (state.overlay && state.overlay.levelClear) {
-      // 显示通关页面，包含下一关名
+      // 显示通关页面，取消“下一关”显示
       const title = '通关：' + ((state.levelInfo && state.levelInfo.name) ? state.levelInfo.name : '');
-      const subtitle = '下一关：' + ((state.levelInfo && state.levelInfo.next) ? state.levelInfo.next : '');
+      const subtitle = '';
       drawLevelOverlay(title, subtitle, '点击任意位置继续');
     } else {
       // 原有的失败/结束提示
@@ -2856,10 +3529,38 @@ function draw() {
     drawDialogue();
   }
 
+  // 最顶层：在对白之上绘制右上角闪烁边框引导
+  if (state.shareGuideActive && state.dialog.active && !state.startScreen && state.currentTurn !== 'end') {
+    if (state.menuButtonRect) {
+      const { x, y, w, h, r } = state.menuButtonRect;
+      const t = Date.now();
+      const pulse = 0.6 + 0.4 * Math.abs(Math.sin(t / 300));
+      ctx.save();
+      ctx.lineWidth = 3 + 2 * pulse;
+      ctx.strokeStyle = `rgba(255,215,0,${(0.6 + 0.4 * pulse).toFixed(2)})`;
+      drawRoundedRect(ctx, x, y, w, h, r);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      const margin = 12;
+      const rectW = 92, rectH = 36;
+      const bx = W - margin - rectW;
+      const by = margin;
+      const t = Date.now();
+      const pulse = 0.6 + 0.4 * Math.abs(Math.sin(t / 300));
+      ctx.save();
+      ctx.lineWidth = 3 + 2 * pulse;
+      ctx.strokeStyle = `rgba(255,215,0,${(0.6 + 0.4 * pulse).toFixed(2)})`;
+      drawRoundedRect(ctx, bx, by, rectW, rectH, 18);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   // 最顶层：关卡“开始页”
   if (state.overlay && state.overlay.levelIntro) {
     const title = '本关：' + ((state.levelInfo && state.levelInfo.name) ? state.levelInfo.name : '');
-    const subtitle = '下一关：' + ((state.levelInfo && state.levelInfo.next) ? state.levelInfo.next : '');
+    const subtitle = '';
     drawLevelOverlay(title, subtitle, '点击任意位置开始');
   }
 }
@@ -2878,7 +3579,7 @@ function tick() {
     if (state.currentTurn === 'ai' && nearAllStopped() && !state.waitAIShot) {
       state.waitAIShot = true;
       setTimeout(() => {
-        aiShootOnce();
+        aiShootGroupsOnce(); // 修改：调用并发的三组一起发射
         state.waitAIShot = false;
       }, 380);
     }
@@ -2917,6 +3618,18 @@ function setCameraToFitMap() {
   state.camera.x = state.mapX + mapW / 2;
   state.camera.y = state.mapY + mapH / 2;
   state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, fitZoom));
+}
+
+// 缩放工具：以当前相机中心为基准，仅更新缩放并进行夹取
+function setZoom(zoomTarget) {
+  const z = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, zoomTarget));
+  state.camera.zoom = z;
+  state.camera.manualZoom = true;
+}
+
+function resetZoomAuto(target = CAMERA.zoomDefault) {
+  state.camera.manualZoom = false;
+  state.camera.zoom = clamp(target, CAMERA.zoomMin, CAMERA.zoomMax);
 }
 
 // 输入兼容：为浏览器环境提供 onTouchStart/onTouchMove/onTouchEnd 的简单适配
@@ -3084,14 +3797,190 @@ function triggerPray() {
 
 ensureTouchAPIs(canvas);
 
+// 新增：测量右上角系统菜单胶囊位置（屏幕坐标）
+function updateMenuButtonRect() {
+    // 使用微信提供的胶囊位置，单位为屏幕 CSS 像素
+    try {
+        if (typeof wx !== 'undefined' && typeof wx.getMenuButtonBoundingClientRect === 'function') {
+            const r = wx.getMenuButtonBoundingClientRect();
+            if (r && r.width && r.height) {
+                const pad = 4; // 边框外扩一点，避免盖在文字上
+                state.menuButtonRect = {
+                    x: r.left - pad,
+                    y: r.top - pad,
+                    w: r.width + pad * 2,
+                    h: r.height + pad * 2,
+                    r: Math.max(12, Math.min((r.height / 2) + pad, 22)) // 圆角半径贴近胶囊
+                };
+                return;
+            }
+        }
+    } catch (_) {}
+    // 兜底：没有 API 或异常时，使用右上角估算位置
+    const margin = 10;
+    const rectW = 96, rectH = 36;
+    state.menuButtonRect = { x: W - rectW - margin, y: margin, w: rectW, h: rectH, r: 18 };
+}
+
+
+// 辅助：按模式复活指定ID的小球
+function reviveBallById(ballId, mode = 'partial') {
+    const b = state.balls.find(x => x.id === ballId);
+    if (!b) return;
+    // 仅允许复活玩家可操作小球
+    if (b.team !== 'player' || !b.selectable) return;
+
+    b.alive = true;
+    b.vx = 0; b.vy = 0;
+    // 回复血量：partial=1/3，full=全部
+    if (mode === 'full') {
+        b.hp = b.maxHp;
+    } else {
+        const oneThird = Math.max(1, Math.floor(b.maxHp / 3));
+        b.hp = oneThird;
+    }
+    // 允许当前回合继续操作（更友好）
+    b.movedThisTurn = false;
+
+    // 新增：将复活后位置传送到开局出生点的安全位置附近
+    const baseX = (typeof b.spawnX === 'number' ? b.spawnX : b.x);
+    const baseY = (typeof b.spawnY === 'number' ? b.spawnY : b.y);
+    const safe = spawnSafePosition(baseX, baseY, b.r);
+    // 轻微随机抖动，避免与其它单位重合
+    const jitter = 4;
+    b.x = safe.x + (Math.random() * jitter * 2 - jitter);
+    b.y = safe.y + (Math.random() * jitter * 2 - jitter);
+
+    // 镜头对焦到复活单位
+    setCameraFocus(b, 900);
+
+    // 可选：加入轻微视觉效果（如闪烁/白光），此处复用现有效果池
+    state.effects && state.effects.push({
+        type: 'banish', // 复用已有绘制类型；如需自定义，可改为 'revive'
+        x: b.x,
+        y: b.y,
+        r: b.r,
+        t0: now(),
+        life: 600
+    });
+}
+
+function finalizeDialogueAfterRevive() {
+    const d = state.dialog;
+    if (!d) return;
+    d.active = false;
+    d.items = [];
+    d.idx = 0;
+    d.choiceRects = null;
+    const cb = d.onComplete;
+    d.onComplete = null;
+    if (typeof cb === 'function') {
+        try { cb(); } catch (e) {}
+    }
+}
+
+// 新增：分享完成后弹出复活对白
+function startReviveDialogueAfterShare(ballId, mode = 'partial') {
+    try {
+        const b = state.balls.find(x => x.id === ballId);
+        if (!b) return;
+        const avatarSrc = FULLBODY_MAP[b.name] || FULLBODY_MAP['孙悟空'];
+        const text = (mode === 'full')
+            ? '我回来了！多谢相助，我已满血复活，回到原阵地附近，继续战斗吧！'
+            : '我回来了！多谢相助，我已恢复一些体力，回到原阵地附近，继续战斗吧！';
+
+        startDialogue([
+            { name: b.name, text, avatarSrc, side: 'left' }
+        ], () => {
+            // 对话结束不再显示引导黄框
+            state.shareGuideActive = false;
+        }, { blocking: true });
+    } catch (_) {}
+}
+
+// 新增：分享触发复活（好友=部分，朋友圈=全部）
+function shareForRevive(ballId, mode) {
+    const title = '大圣弹珠：一起闯关！';
+    const imageUrl = safeAssetPath(state.startBgPath || 'images/start_bg.jpg');
+    const level = (state && typeof state.levelIndex === 'number') ? state.levelIndex : 0;
+
+    if (typeof wx !== 'undefined') {
+        if (mode === 'friend' && typeof wx.shareAppMessage === 'function') {
+            wx.shareAppMessage({
+                title,
+                imageUrl,
+                query: `level=${level}`,
+                success() {
+                    reviveBallById(ballId, 'partial');
+                    finalizeDialogueAfterRevive();
+                }
+            });
+            return;
+        }
+        if (mode === 'timeline' && typeof wx.shareTimeline === 'function') {
+            wx.shareTimeline({
+                title,
+                imageUrl,
+                query: `level=${level}`,
+                success() {
+                    reviveBallById(ballId, 'full');
+                    finalizeDialogueAfterRevive();
+                }
+            });
+            return;
+        }
+    }
+
+    // 兜底：非微信环境或 API 不可用时，直接按模式复活并结束对白
+    reviveBallById(ballId, mode === 'timeline' ? 'full' : 'partial');
+    finalizeDialogueAfterRevive();
+}
+
+// 新增：打开系统分享菜单，选择好友或朋友圈后在成功回调里复活
+function openShareMenuForRevive(ballId) {
+    // 直接启用系统默认菜单（右上角 ···），并记录待复活的上下文
+    if (typeof wx === 'undefined') {
+        // 非微信环境：不复活，等待用户在支持环境中分享
+        return;
+    }
+    try {
+        if (typeof wx.showShareMenu === 'function') {
+            wx.showShareMenu({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
+        }
+    } catch (_) {}
+    // 标记：等待用户通过系统菜单进行分享，以便在分享成功回调里复活
+    state.pendingRevive = { ballId };
+    // 显示右上角菜单引导（轻提示）
+    state.shareGuideActive = true;
+}
+
 canvas.onTouchStart(async e => {
+  // 启动页优先处理
+  if (state.startScreen) {
+    const touch = e.touches && e.touches[0];
+    if (!touch) return;
+    const sx = touch.x, sy = touch.y;
+    const btn = state.buttonStart;
+    if (btn && inRect(sx, sy, btn)) {
+      state.startScreen = false;
+      state.overlay = state.overlay || {};
+      state.overlay.levelIntro = true;
+      // 显示关卡开始页时，视角适配整图
+      if (typeof setCameraToFitMap === 'function') setCameraToFitMap();
+      return;
+    }
+    return;
+  }
+
   // 新增：覆盖层优先处理
   if (state.overlay && (state.overlay.levelIntro || state.overlay.levelClear)) {
     // 点击一次关闭开始页，或从通关页进入下一关
     if (state.overlay.levelIntro) {
       state.overlay.levelIntro = false;
       // 新增：开始游戏时切回局部视野（默认缩放、居中）
-      state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomDefault));
+      if (!state.camera.manualZoom) {
+        state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomDefault));
+      }
       state.camera.x = ARENA.x + ARENA.w / 2;
       state.camera.y = ARENA.y + ARENA.h / 2;
       return; // 不推进对白，不触发其它逻辑
@@ -3109,6 +3998,9 @@ canvas.onTouchStart(async e => {
         return;
       }
 
+      // 新增：保存最新关卡索引
+      saveProgressLevelIndex(state.levelIndex);
+
       await loadDialogConfigForCurrentLevel();
       const nameFromMeta = state.lastLoadedMeta?.name;
       const nameFromFile = (nextFile.split('/').pop() || '').replace(/\.[^/.]+$/, '');
@@ -3123,7 +4015,9 @@ canvas.onTouchStart(async e => {
       if (typeof setCameraToFitMap === 'function') {
         setCameraToFitMap();
       } else {
-        state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomGlobal));
+        if (!state.camera.manualZoom) {
+          state.camera.zoom = Math.max(CAMERA.zoomMin, Math.min(CAMERA.zoomMax, CAMERA.zoomGlobal));
+        }
         state.camera.x = ARENA.x + ARENA.w / 2;
         state.camera.y = ARENA.y + ARENA.h / 2;
       }
@@ -3131,8 +4025,8 @@ canvas.onTouchStart(async e => {
     }
   }
 
-  // 对话期间：优先处理选项点击；若无选项则点击推进对白
-  if (state.dialog && state.dialog.active) {
+  // 对话期间：仅阻塞型对白拦截输入；非阻塞对白不拦截
+  if (state.dialog && state.dialog.active && state.dialog.blocking) {
     const d = state.dialog;
     const touch = e.touches && e.touches[0];
     const sx = (touch ? touch.x : null), sy = (touch ? touch.y : null);
@@ -3143,6 +4037,30 @@ canvas.onTouchStart(async e => {
       if (hit) {
         const choice = item.choices[hit.index];
 
+        // 新增：复活分支效果
+        if (choice && (choice.effect === 'revive_partial' || choice.effect === 'revive_full')) {
+          const ctx = state.dialog && state.dialog.context;
+          const id = ctx && ctx.reviveBallId;
+          if (id != null) {
+            reviveBallById(id, choice.effect === 'revive_full' ? 'full' : 'partial');
+          }
+        }
+
+
+        // 新增：分享并在回调中复活
+        if (choice && (choice.effect === 'revive_share_friend' || choice.effect === 'revive_share_timeline')) {
+          const ctx = state.dialog && state.dialog.context;
+          const id = ctx && ctx.reviveBallId;
+          if (id != null) {
+            if (choice.effect === 'revive_share_friend') {
+              shareForRevive(id, 'friend');
+            } else {
+              shareForRevive(id, 'timeline');
+            }
+          }
+          return;
+        }
+
         // 新增：选中分支的即时效果（例如召唤小白龙加入）
         if (choice && choice.effect === 'spawn_xiaobailong') {
           // 防重复：若已存在，则不再新增
@@ -3152,14 +4070,16 @@ canvas.onTouchStart(async e => {
             const i = ps.length;
             const newX = ARENA.x + 80 + i * 46;
             const newY = ARENA.y + ARENA.h - 140 + (i % 2) * 46 * 0.6;
+            const r = 18;
+            const safe = spawnSafePosition(newX, newY, r);
             state.balls.push(new Ball({
               name: '小白龙',
               team: 'player',
               selectable: true,
               color: '#ffffff',
-              r: 18,
+              r: r,
               maxHp: 100,
-              x: newX, y: newY,
+              x: safe.x, y: safe.y,
               avatarSrc: 'images/icons/iconmatou.png'
             }));
           }
@@ -3184,42 +4104,207 @@ canvas.onTouchStart(async e => {
     return;
   }
 
+  // 新增：非阻塞对白的点击推进（只在对白面板区域内响应）
+  if (state.dialog && state.dialog.active && !state.dialog.blocking) {
+    const d = state.dialog;
+    const touch = e.touches && e.touches[0];
+    if (touch) {
+      const sx = touch.x, sy = touch.y;
+      const pr = d.panelRect;
+      if (pr && inRect(sx, sy, pr)) {
+        const item = d.items[d.idx];
+        // 若当前对白有选项，优先命中按钮
+        if (item && Array.isArray(item.choices) && item.choices.length && d.choiceRects) {
+          const hit = d.choiceRects.find(r => sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h);
+          if (hit) {
+            const choice = item.choices[hit.index];
+
+
+            // 新增：分享并在回调中复活（非阻塞对白）
+            if (choice && (choice.effect === 'revive_share_friend' || choice.effect === 'revive_share_timeline')) {
+              const ctx = state.dialog && state.dialog.context;
+              const id = ctx && ctx.reviveBallId;
+              if (id != null) {
+                if (choice.effect === 'revive_share_friend') {
+                  shareForRevive(id, 'friend');
+                } else {
+                  shareForRevive(id, 'timeline');
+                }
+              }
+              return;
+            }
+
+            // 保留原有分支效果（例如新增小白龙）
+            if (choice && choice.effect === 'spawn_xiaobailong') {
+              const exists = state.balls.some(b => b.alive && b.team === 'player' && b.name === '小白龙');
+              if (!exists) {
+                const ps = state.balls.filter(b => b.alive && b.team === 'player');
+                const i = ps.length;
+                const newX = ARENA.x + 80 + i * 46;
+                const newY = ARENA.y + ARENA.h - 140 + (i % 2) * 46 * 0.6;
+                const r = 18;
+                const safe = spawnSafePosition(newX, newY, r);
+                state.balls.push(new Ball({
+                  name: '小白龙',
+                  team: 'player',
+                  selectable: true,
+                  color: '#ffffff',
+                  r: r,
+                  maxHp: 100,
+                  x: safe.x, y: safe.y,
+                  avatarSrc: 'images/icons/iconmatou.png'
+                }));
+              }
+            }
+
+            // 插入分支对白，并推进
+            if (choice && Array.isArray(choice.next) && choice.next.length) {
+              d.items.splice(d.idx + 1, 0, ...choice.next);
+            }
+            delete item.choices;
+            d.choiceRects = null;
+            advanceDialogue();
+            return;
+          }
+          // 点在面板但不在按钮上：不推进（避免误触）
+          return;
+        }
+
+        // 无选项：点面板推进对白
+        advanceDialogue();
+        return;
+      }
+    }
+    // 点在面板外：继续走正常游戏交互
+  }
+
   const touch = e.touches && e.touches[0];
   if (!touch) return;
   const sx = touch.x, sy = touch.y; // 屏幕坐标
 
+  // 两指捏合缩放（屏幕坐标）
+  if (e.touches && e.touches.length >= 2) {
+    const t0 = e.touches[0], t1 = e.touches[1];
+    const dx = t1.x - t0.x, dy = t1.y - t0.y;
+    const dist = Math.hypot(dx, dy);
+    state.pinch.active = true;
+    state.pinch.startDist = dist;
+    state.pinch.startZoom = state.camera.zoom;
+    // 进入捏合时取消拖拽
+    state.dragging = false;
+    state.dragBall = null;
+    return;
+  }
+
+  // 缩放按钮点击（UI层，始终可用）
+  const step = 0.12;
+  const base = CAMERA.zoomDefault;
+  const localMin = base - 4 * step;
+  const localMax = base + 4 * step;
+  if (inRect(sx, sy, state.buttonZoomIn)) {
+    const newZ = Math.min(state.camera.zoom + step, localMax);
+    setZoom(newZ);
+    return;
+  }
+  if (inRect(sx, sy, state.buttonZoomOut)) {
+    const newZ = Math.max(state.camera.zoom - step, localMin);
+    setZoom(newZ);
+    return;
+  }
+
   if (state.currentTurn === 'end') {
+    // 重开：重置并从开场对白开始
     resetGame();
+    await loadDialogConfigForCurrentLevel();
+    if (state.dialogConfig && Array.isArray(state.dialogConfig.opening)) {
+      startDialogue(state.dialogConfig.opening);
+    } else {
+      // 回退：使用硬编码的开场对白（与 boot 保持一致）
+      const openingDialogs = [
+        { name: '孙悟空', text: '师父莫慌！俺老孙护你周全。', avatarSrc: 'images/fullbody/wukong.png', side: 'left' },
+        { name: '唐僧',   text: '阿弥陀佛，切莫逞强，且小心前路。', avatarSrc: 'images/fullbody/tangseng.jpg', side: 'right' },
+        { name: '八戒',   text: '师兄师父放心，有我老猪在！',       avatarSrc: 'images/fullbody/bajie.png', side: 'left' },
+        { name: '沙僧',   text: '谨遵师父与大哥之命。',             avatarSrc: 'images/fullbody/shaseng.png', side: 'right' },
+        { name: '小白龙', text: '大圣，要不要我也来帮一把？只要看个视频帮我补充神念，我便化形助阵，如何？', avatarSrc: 'images/fullbody/xiaobailong.png', side: 'right' },
+      ];
+      const someOtherDialog = { name: '孙悟空', text: '一边呆着吃草去。', avatarSrc: 'images/fullbody/wukong.png', side: 'left' };
+      const joinDialog = { name: '孙悟空',  text: '好的，多谢师弟相助！', avatarSrc: 'images/fullbody/wukong.png', side: 'left' };
+      const joinDialog2 = { name: '小白龙', text: '我吃饱了，我们一起救师傅去吧', avatarSrc: 'images/fullbody/xiaobailong.png', side: 'right' };
+
+      startDialogue([
+        ...openingDialogs,
+        {
+          name: '孙悟空',
+          text: '嘿，看个广告就能帮师弟补充神念？',
+          avatarSrc: 'images/fullbody/wukong.png',
+          side: 'left',
+          choices: [
+            {
+              text: '一边呆着吃草去',
+              next: [ someOtherDialog ]
+            },
+            {
+              text: '好的，多谢师弟相助',
+              effect: 'spawn_xiaobailong',
+              next: [ joinDialog, joinDialog2 ]
+            }
+          ]
+        }
+      ]);
+    }
+    // 对白开始时切到全局视角
+    state.camera.x = ARENA.x + ARENA.w / 2;
+    state.camera.y = ARENA.y + ARENA.h / 2;
+    if (!state.camera.manualZoom) {
+      state.camera.zoom = CAMERA.zoomGlobal;
+    }
     return;
   }
 
   if (state.currentTurn !== 'player') return;
-  if (!canActNow()) return; // 新：允许“接近静止”时提前操作
+
 
   // 先做 UI 按钮命中（用屏幕坐标）
-  if (state.currentTurn === 'player') {
-    const btn = state.buttonEnd;
-    if (inRect(sx, sy, btn)) {
-      // 原来：allStopped()；改为接近静止即可切换
-      if (nearAllStopped()) {
-        startTurn('ai'); // 接近静止即可切到 AI 回合
-      }
-      return;
-    }
+    // 仅当按钮显示时才做 UI 命中检测
+    const showActionButtons =
+      state.currentTurn === 'player' &&
+      !state.dragging &&
+      !state.inAction &&
+      !(state.dialog && state.dialog.active) &&
+      state.balls.some(b => b.alive && b.team === 'player' && !b.movedThisTurn);
 
-    // 新增：请菩萨按钮命中检测
-    const pbtn = state.buttonPray;
-    if (inRect(sx, sy, pbtn)) {
-      // 具体禁用条件在 triggerPray 内部也会再校验
-      triggerPray();
-      return;
+    if (showActionButtons) {
+      // 先做 UI 按钮命中（用屏幕坐标）
+      const disabledCommon = false; // 显示即可点击，禁用逻辑改为不显示
+
+      const btn = state.buttonEnd;
+      if (inRect(sx, sy, btn)) {
+        // 原来：allStopped()；改为接近静止即可切换
+        if (nearAllStopped()) {
+          startTurn('ai'); // 接近静止即可切到 AI 回合
+        }
+        return;
+      }
+
+      // “请菩萨”按钮命中检测
+      const pbtn = state.buttonPray;
+      if (inRect(sx, sy, pbtn)) {
+        // 具体禁用条件在 triggerPray 内部也会再校验
+        triggerPray();
+        return;
+      }
     }
-  }
 
   // 将屏幕坐标转为世界坐标用于选珠/拖拽
   const { x, y } = screenToWorld(sx, sy);
   const b = pickSelectableBallAt(x, y);
   if (b && state.currentTurn === 'player' && !b.movedThisTurn) {
+    // 新增：仅当“准备拖拽的这颗球”自身速度接近静止时，允许开始拖拽；不受其他球影响
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp > (PHYS.nearStopSpeed || PHYS.stopSpeed)) {
+      return; // 该球还在快速移动，暂不允许拖拽
+    }
+
     state.dragging = true;
     state.dragBall = b;
     state.dragStart = { x, y };  // 世界坐标起点
@@ -3235,8 +4320,19 @@ canvas.onTouchStart(async e => {
 });
 
 canvas.onTouchMove(e => {
-  // Block interactions during dialogue
-  if (state.dialog && state.dialog.active) return;
+  // 仅阻塞型对白屏蔽交互
+  if (state.dialog && state.dialog.active && state.dialog.blocking) return;
+
+  // 捏合缩放处理（双指）
+  if (e.touches && e.touches.length >= 2 && state.pinch && state.pinch.active) {
+    const t0 = e.touches[0], t1 = e.touches[1];
+    const dx = t1.x - t0.x, dy = t1.y - t0.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ratio = dist / (state.pinch.startDist || 1);
+    const target = clamp((state.pinch.startZoom || state.camera.zoom) * ratio, CAMERA.zoomMin, CAMERA.zoomMax);
+    setZoom(target);
+    return;
+  }
 
   const touch = e.touches && e.touches[0];
   if (!touch) return;
@@ -3248,6 +4344,10 @@ canvas.onTouchMove(e => {
 });
 
 canvas.onTouchEnd(e => {
+  // 结束捏合缩放
+  if (state.pinch && state.pinch.active) {
+    state.pinch.active = false;
+  }
   if (!state.dragging || !state.dragBall) return;
   if (state.currentTurn !== 'player') return;
 
@@ -3285,133 +4385,109 @@ canvas.onTouchEnd(e => {
 function aiShootOnce() {
   if (state.currentTurn !== 'ai') return;
 
-  // 只在“尚未移动”的敌方球中选择
-  const enemies = state.balls.filter(b => b.alive && b.team === 'enemy' && !b.movedThisTurn);
-  if (enemies.length === 0) {
-    // 本回合敌方都动过了 -> 切回玩家回合
+  // 找到下一个未行动的敌人球
+  const aiBall = state.balls.find(b => b.alive && b.team === 'enemy' && !b.movedThisTurn);
+  if (!aiBall) {
+    // 所有敌人已行动，结束AI回合
     startTurn('player');
     return;
   }
-  const me = enemies[Math.floor(Math.random() * enemies.length)];
 
-  // 目标选择：补血井优先/唐僧解锁/最近玩家
-  const wellsStatus = (state.healWells || []).map(w => ({
-    w,
-    player: state.balls.some(b => b.alive && b.team === 'player' && inCircle(b.x, b.y, w)),
-    enemy: state.balls.some(b => b.alive && b.team === 'enemy' && inCircle(b.x, b.y, w)),
-    anyone: state.balls.some(b => b.alive && inCircle(b.x, b.y, w))
-  }));
-
-  // 是否去占补血井：低血优先找未被敌方占据的最近井；若敌方无人占井则尝试占最近的空井
-  const lowHp = me.hp / me.maxHp <= 0.55;
-  let preferredWell = null;
-
-  if (lowHp && wellsStatus.length > 0) {
-    let candidates = wellsStatus.filter(ws => !ws.enemy);
-    if (candidates.length === 0) candidates = wellsStatus; // 没有更好选择则退化
-    candidates.sort((a, b) =>
-      Math.hypot(a.w.x - me.x, a.w.y - me.y) - Math.hypot(b.w.x - me.x, b.w.y - me.y)
-    );
-    preferredWell = (candidates[0] && candidates[0].w) ? candidates[0].w : null;
-  } else if (wellsStatus.length > 0) {
-    const anyEnemyOccupy = wellsStatus.some(ws => ws.enemy);
-    if (!anyEnemyOccupy) {
-      let candidates = wellsStatus.filter(ws => !ws.anyone);
-      if (candidates.length === 0) candidates = wellsStatus.filter(ws => !ws.enemy);
-      if (candidates.length > 0) {
-        candidates.sort((a, b) =>
-          Math.hypot(a.w.x - me.x, a.w.y - me.y) - Math.hypot(b.w.x - me.x, b.w.y - me.y)
-        );
-        preferredWell = candidates[0].w;
+  // 新增：选择最近的非唐僧玩家球作为目标
+  let closestTarget = null;
+  let minDist = Infinity;
+  state.balls.forEach(target => {
+    if (target.alive && target.team === 'player' && target.name !== '唐僧') { // 排除唐僧
+      const dx = target.x - aiBall.x;
+      const dy = target.y - aiBall.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < minDist) {
+        minDist = dist;
+        closestTarget = target;
       }
     }
-  }
+  });
 
-  // 选定目标：优先井（如需），否则常规（唐僧解锁后优先、否则最近玩家）
-  let targetPos = null;
-  if (preferredWell) {
-    targetPos = { x: preferredWell.x, y: preferredWell.y };
+  if (closestTarget) {
+    // 计算射击方向：朝向最近目标
+    const dx = closestTarget.x - aiBall.x;
+    const dy = closestTarget.y - aiBall.y;
+    const angle = Math.atan2(dy, dx);
+    const speed = Math.min(PHYS.enemyShotPower, PHYS.enemyMaxSpeed);
+
+    // 执行射击
+    aiBall.vx = Math.cos(angle) * speed;
+    aiBall.vy = Math.sin(angle) * speed;
+    aiBall.movedThisTurn = true; // 标记已行动，确保只能一点
   } else {
-    const tang = state.balls.find(b => b.alive && b.team === 'tangseng');
-    let targetBall = null;
-
-    // 仅当回合数达到 10 以后，且唐僧已解锁并未到达目标区，才以唐僧为目标
-    const canTargetTang = (state.turnCount >= 10);
-    if (tang && canTargetTang && !state.tangLocked && !inRect(tang.x, tang.y, goalRect())) {
-      targetBall = tang;
-    } else {
-      const players = state.balls.filter(b => b.alive && b.team === 'player');
-      if (players.length > 0) {
-        players.sort((a, b) => (Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y)));
-        targetBall = players[0];
-      }
-    }
-    if (targetBall) targetPos = { x: targetBall.x, y: targetBall.y };
+    // 无合适目标：随机射击或跳过（根据你的原逻辑）
+    // 示例：随机方向
+    const randomAngle = Math.random() * Math.PI * 2;
+    const speed = Math.min(PHYS.enemyShotPower / 2, PHYS.enemyMaxSpeed);
+    aiBall.vx = Math.cos(randomAngle) * speed;
+    aiBall.vy = Math.sin(randomAngle) * speed;
+    aiBall.movedThisTurn = true;
   }
 
-  if (!targetPos) {
-    // 找不到目标也算本球已行动（避免死循环），继续下一个
-    me.movedThisTurn = true;
-    setTimeout(() => aiShootOnce(), 300);
+  // ... existing code ... (如音效、动画等)
+
+  // 递归调用下一个（但因 movedThisTurn，已限一次 per 敌人）
+  setTimeout(() => aiShootOnce(), 300); // 原有延迟，保持节奏
+}
+
+function aiShootGroupsOnce() {
+  if (state.currentTurn !== 'ai') return;
+
+  // 收集当回合仍可行动的敌人
+  const enemies = state.balls.filter(b => b.alive && b.team === 'enemy' && !b.movedThisTurn);
+  if (enemies.length === 0) {
+    // 敌人已全部行动，结束AI回合
+    startTurn('player');
     return;
   }
 
-  // 新增：基于“妖洞归属区域”限制/引导移动
-  const home = me.caveHome;
-  if (home) {
-    if (me.retaliate) {
-      // 带反击：不主动出洞；若在洞外则优先回洞
-      const dHome = Math.hypot(me.x - home.x, me.y - home.y);
-      if (dHome > home.r * 0.98) {
-        // 回洞
-        targetPos = { x: home.x, y: home.y };
-      } else {
-        // 目标若在洞外，则夹到洞边界内
-        const dTH = Math.hypot(targetPos.x - home.x, targetPos.y - home.y);
-        if (dTH > home.r * 0.98) {
-          const nxh = (targetPos.x - home.x) / dTH;
-          const nyh = (targetPos.y - home.y) / dTH;
-          targetPos = { x: home.x + nxh * (home.r * 0.9), y: home.y + nyh * (home.r * 0.9) };
+  // 分成三组（当前版本三组同时发射）
+  const groups = [[], [], []];
+  enemies.forEach((b, i) => groups[i % 3].push(b));
+
+  // 全体同时计算并发射（每个敌人仍只发一次）
+  const speedBase = Math.min(PHYS.enemyShotPower, PHYS.enemyMaxSpeed);
+  enemies.forEach(aiBall => {
+    // 选取最近的非唐僧玩家球作为目标
+    let closestTarget = null;
+    let minDist = Infinity;
+    state.balls.forEach(target => {
+      if (target.alive && target.team === 'player' && target.name !== '唐僧') {
+        const dx = target.x - aiBall.x;
+        const dy = target.y - aiBall.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < minDist) {
+          minDist = dist;
+          closestTarget = target;
         }
       }
+    });
+
+    if (closestTarget) {
+      const dx = closestTarget.x - aiBall.x;
+      const dy = closestTarget.y - aiBall.y;
+      const angle = Math.atan2(dy, dx);
+      const speed = speedBase;
+      aiBall.vx = Math.cos(angle) * speed;
+      aiBall.vy = Math.sin(angle) * speed;
     } else {
-      // 不带反击：倾向巡逻出洞（当当前目标还在洞较深处时，将目标外推到洞外）
-      const dTH = Math.hypot(targetPos.x - home.x, targetPos.y - home.y);
-      if (dTH < home.r * 0.7) {
-        const nxh = (targetPos.x - home.x) / (dTH || 1);
-        const nyh = (targetPos.y - home.y) / (dTH || 1);
-        const extra = 50 + Math.random() * 60; // 出洞外推距离
-        targetPos = { x: home.x + nxh * (home.r + extra), y: home.y + nyh * (home.r + extra) };
-      }
+      // 无合适目标：随机方向（与原逻辑一致）
+      const randomAngle = Math.random() * Math.PI * 2;
+      const speed = Math.min(PHYS.enemyShotPower / 2, PHYS.enemyMaxSpeed);
+      aiBall.vx = Math.cos(randomAngle) * speed;
+      aiBall.vy = Math.sin(randomAngle) * speed;
     }
-  }
 
-  // 瞄准与发射
-  const dx = targetPos.x - me.x;
-  const dy = targetPos.y - me.y;
-  const L = Math.hypot(dx, dy) || 1;
-  const nx = dx / L, ny = dy / L;
+    aiBall.movedThisTurn = true; // 标记已行动
+  });
 
-  const power = clamp(70 + Math.random() * 70, 40, PHYS.maxPull);
-  const jitter = (Math.random() - 0.5) * 0.25;
-  const dirx = nx * Math.cos(jitter) - ny * Math.sin(jitter);
-  const diry = nx * Math.sin(jitter) + ny * Math.cos(jitter);
-
-  me.applyImpulse(dirx * power * PHYS.powerK, diry * power * PHYS.powerK);
-  me.movedThisTurn = true;
-
-  // 等到接近静止后，若还有未动敌方则继续；否则切回玩家
-  const waitNext = () => {
-    if (state.currentTurn !== 'ai') return;
-    if (nearAllStopped()) {
-      const remain = state.balls.some(b => b.alive && b.team === 'enemy' && !b.movedThisTurn);
-      if (remain) setTimeout(() => aiShootOnce(), 300);
-      else startTurn('player');
-    } else {
-      setTimeout(waitNext, 150); // 略微加快轮询，手感更快
-    }
-  };
-  setTimeout(waitNext, 380);
+  // 移除：发射后不立即切到玩家回合；保持为 AI 回合，等待动作结束。
+  // 当所有敌人动作结束并再次调用本函数时（nearAllStopped 时），上面的分支会切回玩家回合。
 }
 
 // 新增：被动机关逻辑（玩家回合开始时触发）
@@ -3574,6 +4650,11 @@ function triggerLightningArtifacts() {
 
 function startTurn(team) {
   state.currentTurn = team;
+
+  // 新增：切换到敌方回合时重置缩放到默认级别
+  if (team === 'ai') {
+    resetZoomAuto(CAMERA.zoomDefault);
+  }
   state.inAction = false;
   state.waitAIShot = false;
 
@@ -3615,23 +4696,110 @@ function startTurn(team) {
 
   // 每局一次，不再回合重置，请勿在这里改动
 }
-(async function boot() {
+async function boot() {
+  // 微信分享相关：仅在微信环境且 API 存在时启用
+  updateMenuButtonRect(); // 新增：启动时测量胶囊位置
+  if (typeof wx !== 'undefined') {
+    const imageUrl = safeAssetPath(state.startBgPath || 'images/start_bg.jpg');
+    const level = (typeof state.levelIndex === 'number') ? state.levelIndex : 0;
+
+    if (typeof wx.showShareMenu === 'function') {
+      wx.showShareMenu({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
+    }
+
+    if (typeof wx.onShareAppMessage === 'function') {
+      wx.onShareAppMessage(() => {
+        const id = state.pendingRevive?.ballId;
+        return {
+          title: '大圣弹珠：一起闯关！',
+          imageUrl,
+          query: `level=${level}`,
+          success() {
+            if (id != null) {
+              reviveBallById(id, 'partial');
+              finalizeDialogueAfterRevive();
+              startReviveDialogueAfterShare(id, 'partial'); // 新增：分享成功后弹复活对白
+              state.pendingRevive = null;
+              state.shareGuideActive = false; // 关闭闪烁边框
+            }
+          }
+        };
+      });
+    }
+
+    if (typeof wx.onShareTimeline === 'function') {
+      wx.onShareTimeline(() => {
+        const id = state.pendingRevive?.ballId;
+        return {
+          title: '大圣弹珠：我的当前进度',
+          imageUrl,
+          query: `level=${level}`,
+          success() {
+            if (id != null) {
+              reviveBallById(id, 'full');
+              finalizeDialogueAfterRevive();
+              startReviveDialogueAfterShare(id, 'full'); // 新增：分享成功后弹复活对白
+              state.pendingRevive = null;
+              state.shareGuideActive = false; // 关闭闪烁边框
+            }
+          }
+        };
+      });
+    }
+
+    // 新增兜底：部分环境系统菜单分享不触发 success 回调，
+    // 从分享面板返回游戏时，若仍有待复活上下文，则执行“部分复活”并弹对白
+    if (typeof wx.onShow === 'function') {
+      wx.onShow(() => {
+        const id = state.pendingRevive?.ballId;
+        if (id != null) {
+          reviveBallById(id, 'partial');
+          finalizeDialogueAfterRevive();
+          startReviveDialogueAfterShare(id, 'partial');
+          state.pendingRevive = null;
+          state.shareGuideActive = false;
+        }
+      });
+    }
+  }
+
+  // 启动背景音乐（网页端可能需用户手势，已自动绑定 pointer/touch）
+  setupBackgroundMusic();
+
   try {
     await ensureImagesSubpackageLoaded();
-    const currentFile = LEVEL_FILES[state.levelIndex] || LEVEL_FILES[0];
-    const ok = await loadLevelFromUrl(currentFile);
-    if (!ok) throw new Error('地图加载失败');
+    state.imagesSubpackageLoaded = true;
+
+    // 读取保存的关卡进度（若存在且合法）
+    const savedIdx = loadProgressLevelIndex();
+    if (typeof savedIdx === 'number' && savedIdx >= 0 && savedIdx < LEVEL_FILES.length) {
+      state.levelIndex = savedIdx;
+    }
+
+    // 按当前关卡索引加载地图
+    const file = LEVEL_FILES[state.levelIndex] || LEVEL_FILES[0];
+    const ok = await loadLevelFromUrl(file);
+    if (!ok) {
+      state.currentTurn = 'end';
+      state.msg = `关卡加载失败：${file}`;
+      state.lastTime = now();
+      tick();
+      return;
+    }
     await loadDialogConfigForCurrentLevel();
+
+    // 成功加载后立即保存当前关卡索引
+    saveProgressLevelIndex(state.levelIndex);
 
     // 根据元数据或文件名设置“本关/下一关”
     const nameFromMeta = state.lastLoadedMeta && state.lastLoadedMeta.name;
-    const nameFromFile = (currentFile.split('/').pop() || '').replace(/\.[^/.]+$/, '');
+    const nameFromFile = (file.split('/').pop() || '').replace(/\.[^/.]+$/, '');
     const nextFile = LEVEL_FILES[state.levelIndex + 1];
     const nextName = nextFile ? (nextFile.split('/').pop() || '').replace(/\.[^/.]+$/, '') : '请提供下一关名';
 
     state.levelInfo = { name: nameFromMeta || nameFromFile, next: nextName };
     state.overlay = state.overlay || {};
-    state.overlay.levelIntro = true;
+    state.overlay.levelIntro = false;
     state.overlay.levelClear = false;
 
     // 新增：开始页显示全图
@@ -3651,7 +4819,7 @@ function startTurn(team) {
         { name: '唐僧',   text: '阿弥陀佛，切莫逞强，且小心前路。', avatarSrc: 'images/fullbody/tangseng.jpg', side: 'right' },
         { name: '八戒',   text: '师兄师父放心，有我老猪在！',       avatarSrc: 'images/fullbody/bajie.png', side: 'left' },
         { name: '沙僧',   text: '谨遵师父与大哥之命。',             avatarSrc: 'images/fullbody/shaseng.png', side: 'right' },
-        { name: '白龙马', text: '大圣，要不要我也来帮一把？只要给我一顿人吃的饱饭，我便化形助阵，如何？', avatarSrc: 'images/fullbody/xiaobailong.png', side: 'right' },
+        { name: '白龙马', text: '大圣，要不要我也来帮一把？只要看个视频帮我补充神念，我便化形助阵，如何？', avatarSrc: 'images/fullbody/xiaobailong.png', side: 'right' },
       ];
       const someOtherDialog = { name: '孙悟空', text: '一边呆着吃草去。', avatarSrc: 'images/fullbody/wukong.png', side: 'left' };
       const joinDialog = { name: '孙悟空',  text: '好的，多谢师弟相助！', avatarSrc: 'images/fullbody/wukong.png', side: 'left' };
@@ -3661,7 +4829,7 @@ function startTurn(team) {
         ...openingDialogs,
         {
           name: '孙悟空',
-          text: '嘿，师弟还挑口味？',
+          text: '嘿，看个广告就能帮师弟补充神念？',
           avatarSrc: 'images/fullbody/wukong.png',
           side: 'left',
           choices: [
@@ -3682,10 +4850,12 @@ function startTurn(team) {
     // 对白开始时切到全局视角
     state.camera.x = ARENA.x + ARENA.w / 2;
     state.camera.y = ARENA.y + ARENA.h / 2;
-    state.camera.zoom = CAMERA.zoomGlobal;
+    if (!state.camera.manualZoom) {
+      state.camera.zoom = CAMERA.zoomGlobal;
+    }
 
     state.lastTime = now();
-    console.log('[game] init', { W, H, DPR, ballCount: state.balls.length, turn: state.currentTurn, mapLoaded: true, levelFile: currentFile });
+    console.log('[game] init', { W, H, DPR, ballCount: state.balls.length, turn: state.currentTurn, mapLoaded: true, levelFile: file });
     tick();
   } catch (e) {
     console.error('加载关卡失败：', e);
@@ -3694,7 +4864,8 @@ function startTurn(team) {
     state.lastTime = now();
     tick();
   }
-})();
+}
+boot();
 if (typeof window !== 'undefined') {
   window.addEventListener('error', (e) => {
     console.error('[game] Uncaught error:', e?.message, e?.error || '');

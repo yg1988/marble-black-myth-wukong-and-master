@@ -1,9 +1,20 @@
-# name=黄凤岭
+# name=黄风岭
 # turnsToFailure=12
 # tutorial=0
-wwwwwwwwwwwwwwwwwwww
-w.1....gE.....T..G.w
-w..........mmmm....w
-w.ggg......mdds....w
-w.gfg......msss....w
-wwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwww
+w.1....gE.....T..G....w
+w..........mmmm....E...w
+w.ggg......mdds........w
+w.gfg......msss....H...w
+w....w....yyyy....w....w
+w..E.....yy....yy......w
+w....H....yy....yy.....w
+w...w....yyyyyy....w...w
+w.....yyyy....yyyy.....w
+w......yy..G..yy.......w
+w....mmmmm....E........w
+w..2....g.......yy..E..w
+w..3.........w..........w
+w....f....s....d....H..w
+w..........mmmm........w
+wwwwwwwwwwwwwwwwwwwwwwww

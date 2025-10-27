@@ -1,9 +1,20 @@
-# name=黑风山
+# name=白骨岭
 # turnsToFailure=14
 # tutorial=0
-wwwwwwwwwwwwwwwwwwww
-w.1..y..E..gg..G..Tw
-w..yyy..mm..E..gg..w
-w..g..mmm..sss..E..w
-w..g..ddd..ggg..g..w
-wwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+w.1..y..E..gg..G..T............w
+w..yyy..mm..E..gg..E...........w
+w..g..mmm..sss..E..............w
+w..g..ddd..ggg..g..............w
+w...........ww.................w
+w..............................w
+w......w.......................w
+w..............................w
+w..................w...........w
+w..............................w
+w..............................w
+w..............................w
+w..............................w
+w..............H..........E....w
+w.....................G........w
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwww

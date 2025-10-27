@@ -1,7 +1,30 @@
 {
   "opening": [
     { "name": "沙僧", "text": "峡谷狭窄，易遭伏击。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
-    { "name": "八戒", "text": "我这就去探个虚实！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+    { "name": "八戒", "text": "我这就去探个虚实！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
+    { "name": "白龙马", "text": "大圣，需不需要我帮忙？只要看个视频帮我补充些法力，我就化形助阵，如何？", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
+    {
+      "name": "孙悟空",
+      "text": "嘿，看个广告就能帮师弟补充神念？",
+      "avatarSrc": "images/fullbody/wukong.png",
+      "side": "left",
+      "choices": [
+        {
+          "text": "一边呆着吃草去",
+          "next": [
+            { "name": "孙悟空", "text": "一边呆着吃草去。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+          ]
+        },
+        {
+          "text": "好的，多谢师弟相助",
+          "effect": "spawn_xiaobailong",
+          "next": [
+            { "name": "孙悟空",  "text": "好的，多谢师弟相助！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+            { "name": "小白龙", "text": "我吃饱了，我们一起救师傅去吧", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
+          ]
+        }
+      ]
+    }
   ],
   "triggers": {
     "artifact_pickup": [
