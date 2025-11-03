@@ -1,26 +1,26 @@
 {
   "opening": [
-    { "name": "孙悟空", "text": "第二关妖风更急，跟紧俺老孙。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "唐僧", "text": "切记慈悲，但也要自保。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" },
-    { "name": "白龙马", "text": "大圣，需不需要我帮忙？只要看个视频帮我补充些法力，我就化形助阵，如何？", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
+    { "name": "Wukong", "text": "The evil wind is stronger in level two—stay close to me.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "Tang Monk", "text": "Remember compassion, but protect yourself.", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" },
+    { "name": "White Dragon Horse", "text": "Great Sage, need my help? Watch a short video to replenish my mana, and I’ll take human form to assist—how about it?", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
     {
-      "name": "孙悟空",
-      "text": "嘿，看个广告就能帮师弟补充神念？",
+      "name": "Wukong",
+      "text": "Heh, watching an ad can replenish my junior’s spirit?",
       "avatarSrc": "images/fullbody/wukong.png",
       "side": "left",
       "choices": [
         {
-          "text": "一边呆着吃草去",
+          "text": "Go eat grass somewhere else.",
           "next": [
-            { "name": "孙悟空", "text": "一边呆着吃草去。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+            { "name": "Wukong", "text": "Go eat grass somewhere else.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
           ]
         },
         {
-          "text": "好的，多谢师弟相助",
+          "text": "Alright, thanks for the help, junior.",
           "effect": "spawn_xiaobailong",
           "next": [
-            { "name": "孙悟空",  "text": "好的，多谢师弟相助！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-            { "name": "小白龙", "text": "我吃饱了，我们一起救师傅去吧", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
+            { "name": "Wukong",  "text": "Alright, thanks for the help, junior!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+            { "name": "Little White Dragon", "text": "I’m full—let’s go save Master together.", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
           ]
         }
       ]
@@ -32,14 +32,14 @@
         "when": { "type": "lightning", "team": "player" },
         "first_time": true,
         "dialog": [
-          { "name": "孙悟空", "text": "雷法到手！看俺劈他个外焦里嫩！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+          { "name": "Wukong", "text": "Lightning obtained! Watch me scorch them inside and out!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
         ]
       },
       {
         "when": { "type": "immunity", "team": "player" },
         "first_time": true,
         "dialog": [
-          { "name": "沙僧", "text": "这护体神光可挡一时杀伐，稳住节奏。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+          { "name": "Wujing", "text": "This protective radiance can stave off killing for a while—keep the tempo steady.", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
         ]
       }
     ],
@@ -49,7 +49,7 @@
         "team": "player",
         "first_time": true,
         "dialog": [
-          { "name": "八戒", "text": "前头像是个机关阵，小心脚下！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+          { "name": "Bajie", "text": "Looks like a mechanism maze ahead—watch your step!", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
         ]
       }
     ]

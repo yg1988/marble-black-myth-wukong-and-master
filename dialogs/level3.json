@@ -1,26 +1,26 @@
 {
   "opening": [
-    { "name": "观世音菩萨", "text": "前路多岔，需以慧眼辨正邪。", "avatarSrc": "images/fullbody/pusa.png", "side": "right" },
-    { "name": "孙悟空", "text": "谨遵法旨。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "白龙马", "text": "大圣，需不需要我帮忙？只要看个视频帮我补充些法力，我就变身帮你，如何？", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
+    { "name": "Guanyin Bodhisattva", "text": "Many forks lie ahead—use wisdom to tell right from wrong.", "avatarSrc": "images/fullbody/pusa.png", "side": "right" },
+    { "name": "Wukong", "text": "I will obey.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "White Dragon Horse", "text": "Great Sage, need my help? Watch a short video to replenish my mana, and I’ll take human form to assist—how about it?", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
     {
-      "name": "孙悟空",
-      "text": "嘿，看个广告就能帮师弟补充神念？",
+      "name": "Wukong",
+      "text": "Heh, watching an ad can replenish my junior’s spirit?",
       "avatarSrc": "images/fullbody/wukong.png",
       "side": "left",
       "choices": [
         {
-          "text": "一边呆着吃草去",
+          "text": "Go eat grass somewhere else.",
           "next": [
-            { "name": "孙悟空", "text": "一边呆着吃草去。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+            { "name": "Wukong", "text": "Go eat grass somewhere else.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
           ]
         },
         {
-          "text": "好的，多谢师弟相助",
+          "text": "Alright, thanks for the help, junior.",
           "effect": "spawn_xiaobailong",
           "next": [
-            { "name": "孙悟空",  "text": "好的，多谢师弟相助！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-            { "name": "小白龙", "text": "我吃饱了，我们一起救师傅去吧", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
+            { "name": "Wukong",  "text": "Alright, thanks for the help, junior!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+            { "name": "Little White Dragon", "text": "I’m full—let’s go save Master together.", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
           ]
         }
       ]
@@ -32,7 +32,7 @@
         "when": { "type": "lightning" },
         "first_time": true,
         "dialog": [
-          { "name": "孙悟空", "text": "好一股天威，来得正是时候！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+          { "name": "Wukong", "text": "Heaven’s power—arrived just in time!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
         ]
       }
     ],
@@ -41,7 +41,7 @@
         "rect": { "r1": 5, "c1": 5, "r2": 7, "c2": 7 },
         "first_time_any_team": true,
         "dialog": [
-          { "name": "唐僧", "text": "此地妖气骤盛，莫要轻进。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" }
+          { "name": "Tang Monk", "text": "Demonic aura surges here—do not rush in.", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" }
         ]
       }
     ]

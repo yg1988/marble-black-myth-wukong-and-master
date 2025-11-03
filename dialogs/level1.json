@@ -1,37 +1,37 @@
 {
   "opening": [
-    { "name": "唐僧", "text": "徒儿救我。。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "left" },
-     { "name": "孙悟空", "text": "师父又被妖怪抓走了！当务之急：救出师父并护送到妖洞出口。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "孙悟空", "text": "好在这关妖怪不太厉害，师父一时半刻还挂不了，俺先来教你怎么玩吧。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "猪八戒", "text": "选中一个棋子，按住鼠标左键或用手指在棋子上拖拽，拉出黄色瞄准线。线越长力道越大，方向就是发射方向。松手就射出去啦！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
-    { "name": "沙僧", "text": "力道有上限，拉到边界就够了。发射后等棋子基本停下，再进行下一次操作。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
-    { "name": "孙悟空", "text": "看不清时，用双指捏合缩放，或者点右下角的“＋/－”按钮调整视野。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "猪八戒", "text": "地图上的发光小球是神器，靠近就能拾取。免疫护甲能反弹伤害保平安；闪电神器会劈周围的妖怪！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
-    { "name": "沙僧", "text": "胜利条件是把唐僧送到“出口”白框区域，并且我等都还好好活着。谨慎推进，护驾为先。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
-    { "name": "孙悟空", "text": "实在难打时，试试右上角“请菩萨”，菩萨能帮忙收走一个妖怪。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "沙僧", "text": "与妖交战要点：撞击会造成伤害，速度越快伤害越高，轻触伤害小。但有些妖怪会直接反击冲撞，和我们两败俱伤。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
-    { "name": "孙悟空", "text": "善用地形！把妖怪撞去墙角或红色熔岩区，能多吃伤害。也可挤到窄道让他们排队，逐个处理。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "猪八戒", "text": "记住：我们不靠杀戮升级，击杀不涨经验。妖怪能不杀就不杀。", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
-    { "name": "孙悟空", "text": "被围住时，可轻撞让出空位、优先保护唐僧。免疫护甲会反弹伤害，闪电神器能清周围，灵活运用才是上策。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "白龙马", "text": "大圣，需不需要我帮忙？只要看个视频帮我补充些法力，我就化形助阵，如何？", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
+    { "name": "Tang Monk", "text": "Disciples, save me...", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "left" },
+    { "name": "Wukong", "text": "Master has been taken by demons again! Priority: rescue him and escort him to the cave exit.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "Wukong", "text": "Luckily the demons here aren’t too strong. Master will be fine for a while. Let me teach you how to play.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "Bajie", "text": "Select a piece, hold left mouse or touch and drag on it to pull out a yellow aiming line. The longer the line, the stronger the shot; its direction is the launch direction. Release to shoot!", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
+    { "name": "Wujing", "text": "Power has an upper limit; pulling to the boundary is enough. After firing, wait until the piece nearly stops before the next action.", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
+    { "name": "Wukong", "text": "If you can’t see clearly, pinch to zoom, or use the +/- buttons at the bottom-right.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "Bajie", "text": "Glowing orbs on the map are artifacts. Approach to pick them up. Immunity armor reflects damage to keep you safe; the lightning artifact strikes nearby demons!", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
+    { "name": "Wujing", "text": "Win by escorting Tang Monk to the “Exit” white box while we all remain alive. Advance carefully; protection first.", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
+    { "name": "Wukong", "text": "If it’s too hard, try “Pray to Bodhisattva” at the top-right; Bodhisattva can remove a demon.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "Wujing", "text": "Combat tips: collisions deal damage—the faster, the higher. Light touches do little. Some demons retaliate on impact, causing mutual harm.", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" },
+    { "name": "Wukong", "text": "Use terrain! Knock demons into corners or red lava zones to take extra damage. You can funnel them into narrow passages and handle them one by one.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "Bajie", "text": "Remember: we don’t level up by killing; kills grant no XP. Don’t kill demons unless necessary.", "avatarSrc": "images/fullbody/bajie.png", "side": "left" },
+    { "name": "Wukong", "text": "When surrounded, bump lightly to make space—protect Tang Monk first. Immunity armor reflects damage; the lightning artifact clears nearby enemies. Be flexible.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "White Dragon Horse", "text": "Great Sage, need my help? Watch a short video to replenish my mana, and I’ll take human form to assist—how about it?", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
     {
-      "name": "孙悟空",
-      "text": "嘿，看个广告就能帮师弟补充神念？",
+      "name": "Wukong",
+      "text": "Heh, watching an ad can replenish my junior’s spirit?",
       "avatarSrc": "images/fullbody/wukong.png",
       "side": "left",
       "choices": [
         {
-          "text": "一边呆着吃草去",
+          "text": "Go eat grass somewhere else.",
           "next": [
-            { "name": "孙悟空", "text": "一边呆着吃草去。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+            { "name": "Wukong", "text": "Go eat grass somewhere else.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
           ]
         },
         {
-          "text": "好的，多谢师弟相助",
+          "text": "Alright, thanks for the help, junior.",
           "effect": "spawn_xiaobailong",
           "next": [
-            { "name": "孙悟空",  "text": "好的，多谢师弟相助！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-            { "name": "小白龙", "text": "我吃饱了，我们一起救师傅去吧", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
+            { "name": "Wukong",  "text": "Alright, thanks for the help, junior!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+            { "name": "Little White Dragon", "text": "I’m full—let’s go save Master together.", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
           ]
         }
       ]
@@ -43,7 +43,7 @@
         "tiles": [ [5, 8], [5, 9] ],
         "first_time_any_team": true,
         "dialog": [
-          { "name": "沙僧", "text": "这里先练练手：拖拽蓄力、松手发射，力道不用太大。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+          { "name": "Wujing", "text": "Practice here: drag to charge, release to fire; no need to pull too hard.", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
         ]
       }
     ],
@@ -52,14 +52,14 @@
         "when": { "type": "immunity", "team": "player" },
         "first_time": true,
         "dialog": [
-          { "name": "猪八戒", "text": "免疫护甲到手！被撞击时能反弹伤害，挨打也不亏。", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+          { "name": "Bajie", "text": "Immunity armor acquired! It reflects damage when hit—getting hit isn’t a loss.", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
         ]
       },
       {
         "when": { "type": "lightning", "team": "player" },
         "first_time": true,
         "dialog": [
-          { "name": "孙悟空", "text": "好家伙，闪电神器！发射或碰撞后，能劈周围一圈妖怪，妙用在围攻之时。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+          { "name": "Wukong", "text": "Lightning artifact! After launch or collision, it zaps a ring of demons—great during sieges.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
         ]
       }
     ]

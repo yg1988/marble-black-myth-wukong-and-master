@@ -5,8 +5,8 @@
         "rect": { "r1": 1, "c1": 1, "r2": 2, "c2": 8 },
         "team": "player",
         "dialog": [
-          { "name": "悟空", "text": "通天河水急，开关与机关门联动，找好时机通过！" },
-          { "name": "小白龙", "text": "河水湍急，我愿驭水先行，护师父周全！" }
+          { "name": "Wukong", "text": "The River of Heaven runs fast—switches and gates are linked; pick the right moment to pass!" },
+          { "name": "Little White Dragon", "text": "The river is swift—I’ll master the water and lead, protecting Master!" }
         ]
       }
     ]
@@ -19,7 +19,7 @@
         "rect": { "r1": 9, "c1": 6, "r2": 11, "c2": 20 },
         "team": "player",
         "dialog": [
-          { "name": "小白龙", "text": "水车与门有节律，抓住窗口一鼓作气！" }
+          { "name": "Little White Dragon", "text": "Waterwheels and gates have rhythm—seize the window and go in one push!" }
         ]
       }
     ]

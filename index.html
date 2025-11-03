@@ -54,8 +54,8 @@
 <body>
   <!-- 启动（登录）页 -->
   <div id="login">
-    <h1 class="title">快救师傅</h1>
-    <div class="subtitle">单人闯关，护送唐僧抵达出口</div>
+    <h1 class="title">Save the Master</h1>
+    <div class="subtitle">Single-player levels. Escort Tang Monk to the exit.</div>
 
     <div class="anim">
       <!-- 上排：唐僧在前，妖怪追 -->
@@ -98,28 +98,23 @@
     </div>
 
     <div class="buttons">
-      <button id="btn1p" class="btn primary" onclick="startGame()">单人游戏</button>
-      <button id="btn2p" class="btn secondary" disabled>双人游戏（开发中）</button>
+      <button id="btn1p" class="btn primary" onclick="startGame()">Single Player</button>
+      <button id="btn2p" class="btn secondary" disabled>Two Player (In Development)</button>
     </div>
   </div>
 
-  <div id="tip">浏览器预览（鼠标左键拖拽即触摸）。推荐用微信开发者工具获得更一致的渲染。</div>
+  <div id="tip">Browser preview (left-click drag simulates touch).</div>
 
   <script>
     function startGame() {
       // 隐藏登录层、展示提示
       document.getElementById('login').style.display = 'none';
       document.getElementById('tip').style.display = 'block';
-
-      // 依次加载 web 适配与游戏主体
-      var shim = document.createElement('script');
-      shim.src = './web-shim.js';
-      shim.onload = function () {
-        var game = document.createElement('script');
-        game.src = './game.js';
-        document.body.appendChild(game);
-      };
-      document.body.appendChild(shim);
+  
+      // 仅加载游戏主体（不再加载 web-shim 的 wx 适配）
+      var game = document.createElement('script');
+      game.src = './game.js';
+      document.body.appendChild(game);
     }
     // 键盘回车也能开始
     window.addEventListener('keydown', function (e) {

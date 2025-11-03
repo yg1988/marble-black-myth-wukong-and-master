@@ -1,11 +1,16 @@
 // Rescue TangSeng - WeChat Mini Game (no external engine)
 console.log('[game] start');
 
+// 在 Web 版本中，明确禁用所有微信相关功能（如分享、子包、touch 适配等）
+if (typeof window !== 'undefined' && typeof window.wx !== 'undefined') {
+  try { delete window.wx; } catch (e) { window.wx = undefined; }
+}
+
 // 背景音乐管理（网页与微信双环境兼容）
 const BGM = { element: null, wxCtx: null, started: false };
 
 function setupBackgroundMusic() {
-    const filePlain = 'audio/快救师傅广告片配乐.mp3'; // 原始中文文件名
+    const filePlain = 'audio/save_master_bgm.mp3'; // 原始中文文件名
     const fileEncoded = encodeURI(filePlain);         // 网页端使用编码路径
 
     // 微信小游戏环境：使用原始路径，不做编码
@@ -71,16 +76,32 @@ function setupBackgroundMusic() {
     }
 }
 
-const sys = wx.getSystemInfoSync();
-const DPR = sys.pixelRatio || 1;
-const W = sys.windowWidth;
-const H = sys.windowHeight;
+// Web-only environment setup (replacing wx.getSystemInfoSync / wx.createCanvas)
+const DPR = Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1);
+const W = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 800;
+const H = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 600;
 
-const canvas = wx.createCanvas();
+// Create a DOM canvas and attach to document
+const canvas = (typeof document !== 'undefined' && document.getElementById) ? (document.getElementById('gameCanvas') || (() => {
+    const c = document.createElement('canvas');
+    c.id = 'gameCanvas';
+    c.style.position = 'fixed';
+    c.style.left = '0';
+    c.style.top = '0';
+    c.style.width = W + 'px';
+    c.style.height = H + 'px';
+    document.body.appendChild(c);
+    return c;
+})()) : { width: Math.floor(W * DPR), height: Math.floor(H * DPR), getContext: () => null };
 canvas.width = Math.floor(W * DPR);
 canvas.height = Math.floor(H * DPR);
 const ctx = canvas.getContext('2d');
-ctx.scale(DPR, DPR);
+// Use device pixel ratio scaling
+if (ctx && typeof ctx.setTransform === 'function') {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+} else if (ctx && typeof ctx.scale === 'function') {
+  ctx.scale(DPR, DPR);
+}
 
 // 顶层新增：确保 images 分包已加载（H5 环境自动跳过）
 function ensureImagesSubpackageLoaded() {
@@ -620,7 +641,7 @@ function drawDialogue() {
     ctx.fillStyle = '#9fb4d9';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
-    const hint = '点击继续 ▶';
+    const hint = 'Click to continue ▶';
     ctx.fillText(hint, panelX + panelW - textPad, panelY + panelH - textPad);
     // 还原默认对齐
     ctx.textAlign = 'left';
@@ -670,11 +691,11 @@ function drawDialogue() {
     });
 
     // 左下角“请选择”提示（保持在面板内）
-    ctx.font = '12px sans-serif';
-    ctx.fillStyle = '#9fb4d9';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillStyle = COLORS.text;
     ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText('请选择', areaX, panelY + panelH - 6);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('Please choose', areaX, panelY + panelH - 6);
   }
 
   ctx.restore();
@@ -1459,7 +1480,7 @@ class Ball {
       const anyAlivePlayer = state.balls.some(b => b.alive && b.team === 'player' && b.selectable);
       if (!anyAlivePlayer) {
         state.currentTurn = 'end';
-        state.msg = '失败：我方全部阵亡\n点击任意位置重开';
+        state.msg = 'Defeat: Our team has been wiped out\nClick anywhere to restart';
         // 清理可能残留的复活提示与分享引导
         state.pendingDialogs = [];
         state.pendingRevive = null;
@@ -1467,37 +1488,10 @@ class Ball {
         return;
       }
 
-      // 新增：玩家可操作小球死亡 -> 在场面静止后弹复活对白（移除“去分享”按钮，直接启用系统分享引导）
+      // 移除分享/复活入口：不再弹出复活对白或开启分享引导
       if (this.team === 'player' && this.selectable && !this.reviveOffered) {
         this.reviveOffered = true;
-        const reqAvatar = FULLBODY_MAP[this.name] || FULLBODY_MAP['猪八戒'];
-
-        // 延迟对白（阻塞型）：仅提示，无交互按钮
-        state.pendingDialogs.push({
-          items: [
-            {
-              name: this.name,
-              text: '我……不行了……请动动你万能的手指点开右上角菜单分享游戏，给我续条命吧！要是残忍的关闭了此对话，本关我就帮帮不了忙了。',
-              avatarSrc: reqAvatar,
-              side: 'left',
-              choices: []
-            }
-          ],
-          onComplete: null,
-          blocking: true,
-          whenNearAllStopped: true,
-          // 透传要复活的小球ID（用于分享成功后复活）
-          context: { reviveBallId: this.id }
-        });
-
-        // 开启系统分享菜单，并通过全局分享回调进行复活；同时显示右上角引导提示
-        state.pendingRevive = { ballId: this.id };
-        state.shareGuideActive = true;
-        try {
-          if (typeof wx !== 'undefined' && typeof wx.showShareMenu === 'function') {
-            wx.showShareMenu({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
-          }
-        } catch (_) {}
+        // Web 版不提供分享复活，直接跳过
       }
     }
   }
@@ -2696,7 +2690,7 @@ function update(dt) {
 }
 
 // 绘制辅助：关卡覆盖层绘制
-function drawLevelOverlay(title, subtitle, prompt = '点击任意位置继续') {
+function drawLevelOverlay(title, subtitle, prompt = 'Click anywhere to continue') {
   // 半透明遮罩
   ctx.save();
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -2809,6 +2803,8 @@ function drawStartScreen() {
   ctx.textBaseline = 'middle';
   ctx.font = '700 20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial';
   ctx.fillText('进入游戏', btnX + btnW / 2, btnY + btnH / 2);
+
+
 
   ctx.restore();
 }
@@ -3282,8 +3278,8 @@ function draw() {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   const roundNum = Math.max(1, state.playerTurnCount || 1);
-  const whoText = (state.currentTurn === 'player') ? '玩家回合' :
-                  (state.currentTurn === 'ai') ? '敌方回合' : '游戏结束';
+  const whoText = (state.currentTurn === 'player') ? 'Player Turn' :
+                  (state.currentTurn === 'ai') ? 'Enemy Turn' : 'Game Over';
   const infoText = (state.currentTurn === 'end') ? whoText : `第 ${roundNum} 回合 · ${whoText}`;
   const panelX = ARENA.x + 12;
   const panelY = ARENA.y + 12;
@@ -3380,10 +3376,10 @@ function draw() {
       ctx.lineWidth = 1;
       ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
       ctx.fillStyle = COLORS.uiButtonText;
-      ctx.font = '14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('结束回合', btn.x + btn.w / 2, btn.y + btn.h / 2);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText('End Turn', btn.x + btn.w / 2, btn.y + btn.h / 2);
       ctx.restore();
     }
 
@@ -3397,10 +3393,10 @@ function draw() {
       ctx.fillRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
       ctx.strokeRect(pbtn.x, pbtn.y, pbtn.w, pbtn.h);
       ctx.fillStyle = COLORS.uiButtonText;
-      ctx.font = '14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('请菩萨', pbtn.x + pbtn.w / 2, pbtn.y + pbtn.h / 2);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText('Pray', pbtn.x + pbtn.w / 2, pbtn.y + pbtn.h / 2);
       ctx.restore();
     }
   }
@@ -3763,35 +3759,14 @@ function triggerPray() {
     ? (FULLBODY_MAP[requester.name] || requester.avatarSrc || 'images/fullbody/wukong.png')
     : (FULLBODY_MAP['悟空'] || 'images/fullbody/wukong.png');
 
-  startDialogue([
-    { name: requester?.name || '弟子', text: '救苦救难的菩萨帮帮忙', avatarSrc: reqAvatar, side: 'left' },
-    { name: '观世音菩萨', text: '好的，帮你收一个妖怪', avatarSrc: 'images/fullbody/pusa.png', side: 'right' }
-  ], () => {
-    const enemies2 = state.balls.filter(b => b.alive && b.team === 'enemy');
-    if (enemies2.length === 0) return;
-
-    const isBig = (b) => !!b.retaliate || (b.r >= 20) || (b.maxHp >= 100);
-    const bigs = enemies2.filter(isBig);
-    let target = null;
-    if (bigs.length > 0) {
-      bigs.sort((a, b) => (b.hp || 0) - (a.hp || 0));
-      target = bigs[0];
-    } else {
-      target = enemies2.find(b => !isBig(b)) || null;
-    }
-    if (!target) return;
-
-    setCameraFocus(target);
-    state.effects && state.effects.push({
-      type: 'banish',
-      x: target.x,
-      y: target.y,
-      r: target.r,
-      t0: now(),
-      life: 800
-    });
-
-    target.alive = false;
+  // 祈祷对白：英文化
+  state.pendingDialogs.push({
+    items: [
+      { name: requester?.name || 'Disciple', text: 'Merciful Bodhisattva, please help us', avatarSrc: reqAvatar, side: 'left' },
+      { name: 'Guanyin Bodhisattva', text: 'Alright, I will take away one demon for you', avatarSrc: 'images/fullbody/pusa.png', side: 'right' }
+    ],
+    onComplete: null,
+    blocking: true
   });
 }
 
@@ -3800,26 +3775,27 @@ ensureTouchAPIs(canvas);
 // 新增：测量右上角系统菜单胶囊位置（屏幕坐标）
 function updateMenuButtonRect() {
     // 使用微信提供的胶囊位置，单位为屏幕 CSS 像素
+    // Web: skip WeChat menu button handling
+    if (typeof wx === 'undefined' || typeof wx.getMenuButtonBoundingClientRect !== 'function') {
+        state.menuButtonRect = null;
+        return;
+    }
     try {
-        if (typeof wx !== 'undefined' && typeof wx.getMenuButtonBoundingClientRect === 'function') {
-            const r = wx.getMenuButtonBoundingClientRect();
-            if (r && r.width && r.height) {
-                const pad = 4; // 边框外扩一点，避免盖在文字上
-                state.menuButtonRect = {
-                    x: r.left - pad,
-                    y: r.top - pad,
-                    w: r.width + pad * 2,
-                    h: r.height + pad * 2,
-                    r: Math.max(12, Math.min((r.height / 2) + pad, 22)) // 圆角半径贴近胶囊
-                };
-                return;
-            }
+        const r = wx.getMenuButtonBoundingClientRect();
+        if (r && r.width && r.height) {
+            const pad = 4; // 边框外扩一点，避免盖在文字上
+            state.menuButtonRect = {
+                x: r.left - pad,
+                y: r.top - pad,
+                w: r.width + pad * 2,
+                h: r.height + pad * 2,
+                r: Math.max(12, Math.min((r.height / 2) + pad, 22)) // 圆角半径贴近胶囊
+            };
+            return;
         }
     } catch (_) {}
-    // 兜底：没有 API 或异常时，使用右上角估算位置
-    const margin = 10;
-    const rectW = 96, rectH = 36;
-    state.menuButtonRect = { x: W - rectW - margin, y: margin, w: rectW, h: rectH, r: 18 };
+    // 获取失败时清空
+    state.menuButtonRect = null;
 }
 
 

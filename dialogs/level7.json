@@ -5,15 +5,15 @@
         "rect": { "r1": 1, "c1": 1, "r2": 3, "c2": 6 },
         "team": "player",
         "dialog": [
-          { "name": "悟空", "text": "这里蛛丝密布，小心转盘门的方向与熔岩的推力！" },
-          { "name": "小白龙", "text": "师父且让我先探路，火脉滚烫，我来引路！" }
+          { "name": "Wukong", "text": "Cobwebs everywhere—watch the spin-door directions and the lava’s push!" },
+          { "name": "Little White Dragon", "text": "Master, let me scout first—the fire vein is scorching; I’ll guide the way!" }
         ]
       }
       {
         "rect": { "r1": 5, "c1": 9, "r2": 7, "c2": 20 },
         "team": "player",
         "dialog": [
-          { "name": "小白龙", "text": "那机关门受开关牵引，趁脉动开合之时通过！" }
+          { "name": "Little White Dragon", "text": "Those gates are driven by switches—pass when they pulse open!" }
         ]
       }
     ]

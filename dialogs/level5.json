@@ -1,26 +1,26 @@
 {
   "opening": [
-    { "name": "唐僧", "text": "此处或为妖王巢穴，诸位当万分小心。", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" },
-    { "name": "孙悟空", "text": "来都来了，且看俺老孙平了此处！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-    { "name": "白龙马", "text": "大圣，需不需要我帮忙？只要看个视频帮我补充些法力，我就化形助阵，如何？", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
+    { "name": "Tang Monk", "text": "This may be the demon king’s lair—be extremely cautious.", "avatarSrc": "images/fullbody/tangseng.jpg", "side": "right" },
+    { "name": "Wukong", "text": "Since we’re here, watch me pacify this place!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+    { "name": "White Dragon Horse", "text": "Great Sage, need my help? Watch a short video to replenish my mana, and I’ll take human form to assist—how about it?", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" },
     {
-      "name": "孙悟空",
-      "text": "嘿，看个广告就能帮师弟补充神念？",
+      "name": "Wukong",
+      "text": "Heh, watching an ad can replenish my junior’s spirit?",
       "avatarSrc": "images/fullbody/wukong.png",
       "side": "left",
       "choices": [
         {
-          "text": "一边呆着吃草去",
+          "text": "Go eat grass somewhere else.",
           "next": [
-            { "name": "孙悟空", "text": "一边呆着吃草去。", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+            { "name": "Wukong", "text": "Go eat grass somewhere else.", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
           ]
         },
         {
-          "text": "好的，多谢师弟相助",
+          "text": "Alright, thanks for the help, junior.",
           "effect": "spawn_xiaobailong",
           "next": [
-            { "name": "孙悟空",  "text": "好的，多谢师弟相助！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
-            { "name": "小白龙", "text": "我吃饱了，我们一起救师傅去吧", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
+            { "name": "Wukong",  "text": "Alright, thanks for the help, junior!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" },
+            { "name": "Little White Dragon", "text": "I’m full—let’s go save Master together.", "avatarSrc": "images/fullbody/xiaobailong.png", "side": "right" }
           ]
         }
       ]
@@ -32,14 +32,14 @@
         "when": { "type": "lightning", "team": "player" },
         "first_time": true,
         "dialog": [
-          { "name": "孙悟空", "text": "雷霆在手！杀他个落花流水！", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
+          { "name": "Wukong", "text": "Thunder in hand—smash them to pieces!", "avatarSrc": "images/fullbody/wukong.png", "side": "left" }
         ]
       },
       {
         "when": { "type": "immunity", "team": "player" },
         "first_time": true,
         "dialog": [
-          { "name": "沙僧", "text": "护体神光已备，稳扎稳打。", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
+          { "name": "Wujing", "text": "Protective radiance ready—steady and sure.", "avatarSrc": "images/fullbody/shaseng.png", "side": "right" }
         ]
       }
     ],
@@ -48,7 +48,7 @@
         "rect": { "r1": 9, "c1": 25, "r2": 11, "c2": 28 },
         "first_time_any_team": true,
         "dialog": [
-          { "name": "八戒", "text": "前面像是妖王的老巢！", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
+          { "name": "Bajie", "text": "Ahead looks like the demon king’s lair!", "avatarSrc": "images/fullbody/bajie.png", "side": "left" }
         ]
       }
     ]
